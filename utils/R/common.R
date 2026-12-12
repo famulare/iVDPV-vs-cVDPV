@@ -224,6 +224,73 @@ read_sabin_vp1 <- function(serotype, project_dir = getwd(),
   list(label = ref_acc, nt = nt, aa = translate_vp1_ambiguity_aware(nt))
 }
 
+# Literature-anchored VP1 gatekeeper / canonical attenuating-site catalog.
+# Used to partition nonsynonymous VP1 differences into rapid gatekeeper/suppressor
+# reversions (d_n_gk) and background non-gatekeeper changes (d_n_bg).
+read_vp1_gatekeeper_sites <- function(project_dir = getwd(),
+                                      reference_dir = file.path("data", "reference")) {
+  path <- file.path(project_dir, reference_dir, "vp1_gatekeeper_sites.csv")
+  if (!file.exists(path)) stop("Gatekeeper catalog not found: ", path)
+  readr::read_csv(
+    path,
+    col_types = readr::cols(
+      virus_type = readr::col_character(),
+      vp1_codon = readr::col_integer(),
+      sabin_ref_accession = readr::col_character(),
+      sabin_codon = readr::col_character(),
+      sabin_aa = readr::col_character(),
+      canonical_reversion_aa = readr::col_character(),
+      genome_nt_range = readr::col_character(),
+      tier = readr::col_character(),
+      role = readr::col_character(),
+      primary_references = readr::col_character()
+    ),
+    show_col_types = FALSE
+  )
+}
+
+vp1_gatekeeper_codons <- function(serotype,
+                                  tier = c("primary", "expanded", "none"),
+                                  catalog = NULL,
+                                  project_dir = getwd(),
+                                  reference_dir = file.path("data", "reference")) {
+  serotype <- match.arg(serotype, c("PV1", "PV2", "PV3"))
+  tier <- match.arg(tier)
+  if (tier == "none") return(integer(0L))
+  if (is.null(catalog)) {
+    catalog <- read_vp1_gatekeeper_sites(project_dir = project_dir, reference_dir = reference_dir)
+  }
+  tiers_keep <- if (tier == "primary") "primary" else c("primary", "expanded")
+  sort(unique(as.integer(
+    catalog$vp1_codon[catalog$virus_type == serotype & catalog$tier %in% tiers_keep]
+  )))
+}
+
+validate_vp1_gatekeeper_catalog <- function(project_dir = getwd(),
+                                            data_dir = file.path("data", "curated"),
+                                            reference_dir = file.path("data", "reference")) {
+  cat_df <- read_vp1_gatekeeper_sites(project_dir = project_dir, reference_dir = reference_dir)
+  for (vt in unique(cat_df$virus_type)) {
+    ref <- read_sabin_vp1(vt, project_dir = project_dir, data_dir = data_dir)
+    sub <- cat_df[cat_df$virus_type == vt, , drop = FALSE]
+    for (i in seq_len(nrow(sub))) {
+      pos <- sub$vp1_codon[[i]]
+      obs_cod <- substr(ref$nt, 3L * pos - 2L, 3L * pos)
+      obs_aa <- substr(ref$aa, pos, pos)
+      if (!identical(sub$sabin_ref_accession[[i]], ref$label)) {
+        stop("Gatekeeper catalog ref accession mismatch for ", vt, " codon ", pos)
+      }
+      if (!identical(obs_cod, sub$sabin_codon[[i]]) || !identical(obs_aa, sub$sabin_aa[[i]])) {
+        stop(
+          "Gatekeeper catalog mismatch for ", vt, " VP1-", pos, ": expected ",
+          sub$sabin_aa[[i]], " (", sub$sabin_codon[[i]], "), found ", obs_aa, " (", obs_cod, ")"
+        )
+      }
+    }
+  }
+  invisible(cat_df)
+}
+
 # Codon-level Hamming divergence against a Sabin-anchored VP1 reference.
 #
 # Semantics match enterovirus-genbank-curated/site/pipeline/divergence.py:
@@ -240,7 +307,11 @@ read_sabin_vp1 <- function(serotype, project_dir = getwd(),
 #     codons) and synonymous counts rescaled to full VP1 codon length so near-
 #     complete or ambiguity-bearing VP1 sequences lie on the same scale as
 #     complete unambiguous VP1s (where scale == 1.0 exactly).
-codon_divergence_stats <- function(ref_nt, query_nt, label = "query") {
+#   - When `gatekeeper_codons` (1-based VP1 codon positions) is supplied,
+#     nonsynonymous codons and assessable denominators are also partitioned
+#     disjointly into gatekeeper (`gk_*`, `d_n_gk`) and background (`bg_*`,
+#     `d_n_bg`, `bg_exposure`) components for integer count modeling.
+codon_divergence_stats <- function(ref_nt, query_nt, label = "query", gatekeeper_codons = integer(0L)) {
   ref_nt <- chartr("U.", "T-", toupper(ref_nt))
   query_nt <- chartr("U.", "T-", toupper(query_nt))
 
@@ -255,6 +326,15 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query") {
   }
 
   vp1_codons <- vp1_nt %/% 3L
+  gk_idx <- sort(unique(as.integer(gatekeeper_codons)))
+  if (length(gk_idx) > 0L && (any(is.na(gk_idx)) || any(gk_idx < 1L | gk_idx > vp1_codons))) {
+    stop("gatekeeper_codons must be valid 1-based VP1 codon indices in 1..", vp1_codons)
+  }
+  is_gk_codon <- rep(FALSE, vp1_codons)
+  if (length(gk_idx) > 0L) is_gk_codon[gk_idx] <- TRUE
+  gk_total_codons <- as.integer(sum(is_gk_codon))
+  bg_total_codons <- as.integer(vp1_codons - gk_total_codons)
+
   r_chr <- split_chars(ref_nt)
   q_chr <- split_chars(query_nt)
   r_is_base <- r_chr %in% .UNAMBIGUOUS_BASES
@@ -273,10 +353,20 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query") {
       synonymous_codons = 0L,
       nonsynonymous_sub_codons = 0L,
       nonsynonymous_codons = 0L,
+      gk_total_codons = gk_total_codons,
+      gk_assessable_codons = 0L,
+      gk_nonsynonymous_codons = 0L,
+      bg_total_codons = bg_total_codons,
+      bg_assessable_codons = 0L,
+      bg_nonsynonymous_codons = 0L,
+      bg_exposure = 0,
       nt_substitutions = 0L,
       nt_diff = NA_real_,
       d_n = NA_real_,
       d_s = NA_real_,
+      d_n_gk = NA_real_,
+      d_n_bg = NA_real_,
+      d_total = NA_real_,
       d_n_rate = NA_real_,
       d_s_rate = NA_real_
     ))
@@ -309,25 +399,36 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query") {
 
   comparable_codon <- colSums(comp_nt_mat) == 3L
   indel_codon <- colSums(int_gap_mat) > 0L
+  assessable_codon <- comparable_codon | indel_codon
 
-  synonymous_codons <- 0L
-  nonsynonymous_sub_codons <- 0L
+  syn_codon <- rep(FALSE, vp1_codons)
+  nonsyn_sub_codon <- rep(FALSE, vp1_codons)
   if (any(comparable_codon)) {
     idx_c <- which(comparable_codon)
     r_codons <- paste0(r_cod_mat[1L, idx_c], r_cod_mat[2L, idx_c], r_cod_mat[3L, idx_c])
     q_codons <- paste0(q_cod_mat[1L, idx_c], q_cod_mat[2L, idx_c], q_cod_mat[3L, idx_c])
     differs <- q_codons != r_codons
     if (any(differs)) {
+      idx_d <- idx_c[differs]
       same_aa <- unname(.CODON_TABLE[q_codons[differs]]) == unname(.CODON_TABLE[r_codons[differs]])
-      synonymous_codons <- as.integer(sum(same_aa))
-      nonsynonymous_sub_codons <- as.integer(sum(!same_aa))
+      syn_codon[idx_d[same_aa]] <- TRUE
+      nonsyn_sub_codon[idx_d[!same_aa]] <- TRUE
     }
   }
+  nonsyn_codon <- nonsyn_sub_codon | indel_codon
 
+  synonymous_codons <- as.integer(sum(syn_codon))
+  nonsynonymous_sub_codons <- as.integer(sum(nonsyn_sub_codon))
   comparable_codons <- as.integer(sum(comparable_codon))
   indel_codons <- as.integer(sum(indel_codon))
   assessable_codons <- comparable_codons + indel_codons
   nonsynonymous_codons <- nonsynonymous_sub_codons + indel_codons
+
+  gk_assessable_codons <- as.integer(sum(assessable_codon & is_gk_codon))
+  gk_nonsynonymous_codons <- as.integer(sum(nonsyn_codon & is_gk_codon))
+  bg_assessable_codons <- as.integer(sum(assessable_codon & !is_gk_codon))
+  bg_nonsynonymous_codons <- as.integer(sum(nonsyn_codon & !is_gk_codon))
+  bg_exposure <- if (bg_total_codons > 0L) bg_assessable_codons / bg_total_codons else 0
 
   comparable_nt_mask <- r_is_base & q_is_base
   comparable_nt <- as.integer(sum(comparable_nt_mask))
@@ -339,11 +440,27 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query") {
     d_s <- synonymous_codons * codon_scale
     d_n_rate <- nonsynonymous_codons / assessable_codons
     d_s_rate <- synonymous_codons / assessable_codons
+    d_total <- d_n + d_s
   } else {
     d_n <- NA_real_
     d_s <- NA_real_
     d_n_rate <- NA_real_
     d_s_rate <- NA_real_
+    d_total <- NA_real_
+  }
+
+  d_n_gk <- if (gk_total_codons == 0L) {
+    0
+  } else if (gk_assessable_codons > 0L) {
+    gk_nonsynonymous_codons * (gk_total_codons / gk_assessable_codons)
+  } else {
+    NA_real_
+  }
+
+  d_n_bg <- if (bg_assessable_codons > 0L) {
+    bg_nonsynonymous_codons * (bg_total_codons / bg_assessable_codons)
+  } else {
+    NA_real_
   }
 
   # Total VP1-equivalent nucleotide difference: unambiguous nt substitutions
@@ -365,10 +482,20 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query") {
     synonymous_codons = synonymous_codons,
     nonsynonymous_sub_codons = nonsynonymous_sub_codons,
     nonsynonymous_codons = nonsynonymous_codons,
+    gk_total_codons = gk_total_codons,
+    gk_assessable_codons = gk_assessable_codons,
+    gk_nonsynonymous_codons = gk_nonsynonymous_codons,
+    bg_total_codons = bg_total_codons,
+    bg_assessable_codons = bg_assessable_codons,
+    bg_nonsynonymous_codons = bg_nonsynonymous_codons,
+    bg_exposure = as.numeric(bg_exposure),
     nt_substitutions = nt_substitutions,
     nt_diff = as.numeric(nt_diff),
     d_n = as.numeric(d_n),
     d_s = as.numeric(d_s),
+    d_n_gk = as.numeric(d_n_gk),
+    d_n_bg = as.numeric(d_n_bg),
+    d_total = as.numeric(d_total),
     d_n_rate = as.numeric(d_n_rate),
     d_s_rate = as.numeric(d_s_rate)
   )
@@ -376,19 +503,25 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query") {
 
 # Batch codon-level Hamming divergence table for a named character vector of
 # Sabin-anchored VP1 sequences.
-codon_divergence_table <- function(ref_nt, query_seqs) {
+codon_divergence_table <- function(ref_nt, query_seqs, gatekeeper_codons = integer(0L)) {
   ids <- names(query_seqs)
   if (is.null(ids)) stop("query_seqs must be a named character vector")
   map2_dfr(unname(query_seqs), ids, function(seq, id) {
-    bind_cols(tibble(accession = id), codon_divergence_stats(ref_nt, seq, label = id))
+    bind_cols(
+      tibble(accession = id),
+      codon_divergence_stats(ref_nt, seq, label = id, gatekeeper_codons = gatekeeper_codons)
+    )
   })
 }
 
 # All classifier-style sequence features are derived here so the reference
 # classifier and any downstream surveillance analyses share the exact same
 # codon-level Hamming + in-frame deletion definitions of d_n, d_s, and nt_diff.
-sequence_stats <- function(sequence, label, sabin_vp1_nt, sabin_vp1_aa = NULL) {
-  div <- codon_divergence_stats(sabin_vp1_nt, sequence, label = label)
+sequence_stats <- function(sequence, label, sabin_vp1_nt, sabin_vp1_aa = NULL,
+                           gatekeeper_codons = integer(0L)) {
+  div <- codon_divergence_stats(
+    sabin_vp1_nt, sequence, label = label, gatekeeper_codons = gatekeeper_codons
+  )
   aa <- translate_vp1_ambiguity_aware(sequence)
   tibble(
     aa_sequence = aa,

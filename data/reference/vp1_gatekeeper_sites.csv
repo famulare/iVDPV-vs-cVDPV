@@ -1,0 +1,13 @@
+virus_type,vp1_codon,sabin_ref_accession,sabin_codon,sabin_aa,canonical_reversion_aa,genome_nt_range,tier,role,primary_references
+PV1,88,AY184219,GCC,A,T,2741-2743,primary,Canonical Sabin 1 VP1 attenuation/ts determinant (Mahoney G2741A),Bouchard et al. 1995; Georgescu et al. 1995; Kew et al. 2005
+PV1,90,AY184219,ATA,I,M,2747-2749,primary,Canonical Sabin 1 rapid BC-loop-adjacent reversion (Mahoney A2749G),Kew et al. 2005; Famulare et al. 2015
+PV1,99,AY184219,AAG,K,T/E/N,2774-2776,primary,Canonical Sabin 1 rapid NAg-1 BC-loop reversion (Mahoney A2775C),Kew et al. 2005; Famulare et al. 2015
+PV1,106,AY184219,ACA,T,A,2795-2797,primary,Primary Sabin 1 VP1 attenuation/ts determinant (Mahoney A2795G),Bouchard et al. 1995; Georgescu et al. 1995; Kew et al. 2005; Famulare et al. 2015
+PV1,36,AY184219,GCA,A,T,2585-2587,expanded,Sabin 1 vs. Mahoney parental VP1 substitution (G2585A),Nomoto et al. 1982; Kew et al. 2005
+PV1,95,AY184219,TCA,S,P,2762-2764,expanded,Sabin 1 vs. Mahoney BC-loop parental substitution (T2762C),Nomoto et al. 1982; Kew et al. 2005
+PV1,134,AY184219,TTT,F,L,2879-2881,expanded,Sabin 1 vs. Mahoney ts/capsid determinant (T2879C),Bouchard et al. 1995; Kew et al. 2005
+PV2,143,AY184220,ATT,I,T/V/N/S,2908-2910,primary,Primary Sabin 2 VP1 gatekeeper (U2909C),Ren et al. 1991; Kew et al. 2005; Famulare et al. 2015; Stern et al. 2017; Wong et al. 2023
+PV2,280,AY184220,TTC,F,Y,3319-3321,expanded,Secondary Sabin 2 VP1 fine-tuning reversion (U3320A),Stern et al. 2017; Wong et al. 2023
+PV3,6,AY184221,ACT,T,I,2492-2494,primary,Primary Sabin 3 VP1 rapid reversion/attenuation marker (Leon/37 C2493U),Tatem et al. 1992; Chumakov et al. 1992; Minor 1992; Kew et al. 2005; Famulare et al. 2015
+PV3,54,AY184221,GCA,A,V/T,2636-2638,primary,Canonical VP1 second-site suppressor of VP3-91 ts/attenuation (C2637U/G2636A),Minor et al. 1989; Macadam et al. 1989; Filman et al. 1989; Kew et al. 2005
+PV3,286,AY184221,AGG,R,K,3332-3334,expanded,Sabin 3 vs. Leon/37 parental VP1 substitution (G3333A),Stanway et al. 1984; Kew et al. 2005

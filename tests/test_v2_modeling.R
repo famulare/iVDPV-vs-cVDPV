@@ -1,0 +1,171 @@
+# Verification suite for v2 gatekeeper-split features, grouped CV harness,
+# generative vead044 trajectory models, physics/extrapolation guardrails,
+# and bit-exact R-vs-Excel exported formula parity.
+# Run from the repository root: Rscript tests/test_v2_modeling.R
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(mgcv)
+  library(lme4)
+})
+
+source(file.path("utils", "R", "common.R"))
+source(file.path("utils", "R", "validation.R"))
+source(file.path("utils", "R", "generative_models.R"))
+source(file.path("utils", "R", "scoring_export.R"))
+
+# --- 1. Gatekeeper catalog matches canonical Sabin 1/2/3 references exactly ---
+gk_cat <- validate_vp1_gatekeeper_catalog()
+stopifnot(
+  all(c("PV1", "PV2", "PV3") %in% gk_cat$virus_type),
+  identical(vp1_gatekeeper_codons("PV2", "primary", gk_cat), 143L),
+  identical(vp1_gatekeeper_codons("PV3", "primary", gk_cat), c(6L, 54L)),
+  identical(vp1_gatekeeper_codons("PV1", "primary", gk_cat), c(88L, 90L, 99L, 106L)),
+  identical(vp1_gatekeeper_codons("PV2", "none", gk_cat), integer(0L))
+)
+
+# --- 2. Gatekeeper-split codon counting invariants ----------------------------
+ref2 <- read_sabin_vp1("PV2")
+gk2 <- vp1_gatekeeper_codons("PV2", "primary", gk_cat)
+
+# Mutate gatekeeper VP1-143 (ATT -> ACT, I143T) + 1 background nonsyn + 1 syn + 1 in-frame del
+q_test <- ref2$nt
+substr(q_test, 3L * 143L - 2L, 3L * 143L) <- "ACT"  # gatekeeper I143T
+c1 <- substr(ref2$nt, 1, 3)
+syn_c1 <- names(.CODON_TABLE)[.CODON_TABLE == .CODON_TABLE[[c1]] & names(.CODON_TABLE) != c1][[1L]]
+substr(q_test, 1, 3) <- syn_c1
+c2 <- substr(ref2$nt, 4, 6)
+ns_c2 <- names(.CODON_TABLE)[.CODON_TABLE != .CODON_TABLE[[c2]] & .CODON_TABLE != "*"][[1L]]
+substr(q_test, 4, 6) <- ns_c2
+substr(q_test, 31, 33) <- "---"  # 1-codon internal in-frame deletion at codon 11 (background)
+
+st <- codon_divergence_stats(ref2$nt, q_test, label = "gk_bg_del", gatekeeper_codons = gk2)
+stopifnot(
+  st$gk_total_codons == 1L,
+  st$gk_assessable_codons == 1L,
+  st$gk_nonsynonymous_codons == 1L,
+  st$bg_total_codons == 300L,
+  st$bg_assessable_codons == 300L,
+  st$bg_nonsynonymous_codons == 2L,  # 1 background sub + 1 in-frame deletion
+  st$nonsynonymous_codons == st$gk_nonsynonymous_codons + st$bg_nonsynonymous_codons,
+  st$assessable_codons == st$gk_assessable_codons + st$bg_assessable_codons,
+  abs(st$bg_exposure - 1.0) < 1e-12,
+  st$d_n_gk == 1,
+  st$d_n_bg == 2,
+  st$d_s == 1,
+  st$d_total == 4
+)
+
+# Terminal gap + IUPAC ambiguity reduce bg_exposure cleanly without false mutations
+q_amb <- q_test
+substr(q_amb, 901, 903) <- "---"  # trailing missing coverage (codon 301, background)
+substr(q_amb, 10, 12) <- "NNN"    # ambiguous codon 4 (background)
+st_amb <- codon_divergence_stats(ref2$nt, q_amb, label = "amb_edge", gatekeeper_codons = gk2)
+stopifnot(
+  st_amb$bg_assessable_codons == 298L,
+  abs(st_amb$bg_exposure - 298 / 300) < 1e-12,
+  st_amb$bg_nonsynonymous_codons == 2L,
+  abs(st_amb$d_n_bg - 2 * 300 / 298) < 1e-9,
+  st_amb$gk_nonsynonymous_codons == 1L
+)
+
+# --- 3. Provisional grouping & balanced-weight invariants ---------------------
+meta_raw <- readRDS(file.path("analyses", "genbank-classifier", "processed_reference_meta.rds")) |>
+  filter(!is.na(classifier_class))
+meta_v2 <- prepare_v2_reference_table(meta_raw, gatekeeper_tier = "primary")
+tr_v2 <- meta_v2 |> attach_lineage_groups(provisional_mode = "strict")
+
+# Identical cross-class VP1 pair EF682343 / EF682352 MUST land in the same group
+g_amish <- tr_v2 |> filter(accession %in% c("EF682343", "EF682352"))
+stopifnot(
+  nrow(g_amish) == 2L,
+  g_amish$aligned_vp1_id[[1L]] == g_amish$aligned_vp1_id[[2L]],
+  g_amish$lineage_group_id[[1L]] == g_amish$lineage_group_id[[2L]]
+)
+
+# French Guiana Nanopore technical replicate flagged cleanly
+fg_rep <- tr_v2 |> filter(accession %in% c("PQ467716", "PQ467718"))
+stopifnot(nrow(fg_rep) == 2L, sum(fg_rep$is_technical_replicate) == 1L)
+
+# Balanced cluster weights equalize class totals within each serotype AND sum to N_units (not N_isolates!)
+tr_dedup <- tr_v2 |> filter(!is_technical_replicate)
+w_bal <- compute_balanced_cluster_weights(tr_dedup)
+n_units <- nrow(distinct(tr_dedup, lineage_group_id, y))
+stopifnot(abs(sum(w_bal) - n_units) < 1e-9)
+for (vt in c("PV1", "PV2", "PV3")) {
+  idx_c <- which(as.character(tr_dedup$virus_type) == vt & tr_dedup$y == 1L)
+  idx_i <- which(as.character(tr_dedup$virus_type) == vt & tr_dedup$y == 0L)
+  stopifnot(abs(sum(w_bal[idx_c]) - sum(w_bal[idx_i])) < 1e-9)
+}
+
+# --- 4. Generative vead044 NB model physics, extrapolation & Excel parity -------
+fit_nb <- fit_vead044_nb(tr_dedup, shared_dispersion = TRUE, allow_serotype_offsets = TRUE)
+stopifnot(fit_nb$convergence == 0L)
+
+# Physics guardrail 1: strict monotonicity in bg_nonsynonymous_codons for d_s > 0
+for (vt in c("PV1", "PV2", "PV3")) {
+  mono_df <- tibble(
+    virus_type = factor(vt, levels = c("PV1", "PV2", "PV3")),
+    d_s = 25,
+    bg_nonsynonymous_codons = 0:25,
+    bg_exposure = 1.0,
+    gk_assessable_codons = 0L,
+    gk_nonsynonymous_codons = 0L
+  )
+  pr_m <- predict_vead044_nb(fit_nb, mono_df)
+  stopifnot(all(diff(pr_m$llr) < 0))
+  # Zero lower-tail artifact at y = 0, d_s = 25 (must clearly favor cVDPV!)
+  stopifnot(pr_m$p_balanced[[1L]] > 0.70)
+}
+
+# Physics guardrail 2: origin neutrality, silent circulation at d_s=85, chronic iVDPV at d_s=80
+extrap <- audit_extrapolation_grid(
+  list(gen_vead044_nb_shared = fit_nb),
+  list(gen_vead044_nb_shared = list(predict = predict_vead044_nb)),
+  gatekeeper_tier = "primary"
+)
+orig_p <- extrap |> filter(scenario == "origin_sabin") |> pull(p_balanced)
+silent_p <- extrap |> filter(scenario == "silent_circ_ds85_low_bg") |> pull(p_balanced)
+chronic_p <- extrap |> filter(scenario == "chronic_ivdpv_ds80") |> pull(p_balanced)
+stopifnot(
+  all(abs(orig_p - 0.50) < 0.05),
+  all(silent_p > 0.85),
+  all(chronic_p < 0.10)
+)
+
+# R-vs-Excel bit-exact numerical parity across complete, partial, ambiguous & prior cases
+excel_spec <- generate_vead044_excel_lambda(fit_nb, gatekeeper_tier = "primary")
+parity_cases <- tibble(
+  virus_type = factor(c("PV1", "PV2", "PV3", "PV1", "PV2", "PV3"), levels = c("PV1", "PV2", "PV3")),
+  bg_nonsynonymous_codons = c(0L, 2L, 4L, 12L, 18L, 22L),
+  d_s = c(0, 15, 8, 55, 85, 90),
+  bg_exposure = c(1.0, 0.96, 0.98, 1.0, 0.95, 0.99),
+  gk_assessable_codons = c(4L, 1L, 2L, 4L, 1L, 2L),
+  gk_nonsynonymous_codons = c(0L, 1L, 2L, 4L, 1L, 2L)
+)
+r_pred <- predict_vead044_nb(fit_nb, parity_cases)
+xl_pred <- score_from_exported_params(
+  excel_spec$parameter_table,
+  serotype = parity_cases$virus_type,
+  bg_nonsyn = parity_cases$bg_nonsynonymous_codons,
+  d_s = parity_cases$d_s,
+  bg_exposure = parity_cases$bg_exposure,
+  prior_c = 0.25
+)
+triage_r <- compose_triage_score(r_pred$llr, prior_c = 0.25, cost_ratio_c_over_i = 10)
+stopifnot(
+  max(abs(r_pred$llr - xl_pred$llr)) < 1e-10,
+  max(abs(r_pred$p_balanced - xl_pred$p_balanced)) < 1e-10,
+  max(abs(triage_r$posterior_c - xl_pred$posterior_c)) < 1e-10,
+  nzchar(excel_spec$excel_lambda_posterior),
+  grepl("LAMBDA\\(", excel_spec$excel_lambda_posterior)
+)
+
+# Updated vead044 relative-fitness mechanistic proxy check
+rf_v2 <- compute_vead044_relative_fitness(tr_dedup, fit_nb)
+stopifnot(
+  all(rf_v2$relative_fitness_proxy_vead044 > 0 & rf_v2$relative_fitness_proxy_vead044 <= 1.0 + 1e-12),
+  mean(rf_v2$relative_fitness_proxy_vead044[tr_dedup$y == 1L]) >
+    mean(rf_v2$relative_fitness_proxy_vead044[tr_dedup$y == 0L])
+)
+
+cat("All v2 gatekeeper, validation, generative-physics, and Excel-parity tests PASSED.\n")
