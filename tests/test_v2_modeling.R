@@ -68,26 +68,56 @@ stopifnot(
   st_amb$gk_nonsynonymous_codons == 1L
 )
 
-# --- 3. Provisional grouping & balanced-weight invariants ---------------------
-meta_raw <- readRDS(file.path("analyses", "genbank-classifier", "processed_reference_meta.rds")) |>
+# --- 3. Curated grouping, replicate-safety & balanced-weight invariants -------
+meta_raw <- load_v2_curated_metadata() |>
   filter(!is.na(classifier_class))
 meta_v2 <- prepare_v2_reference_table(meta_raw, gatekeeper_tier = "primary")
-tr_v2 <- meta_v2 |> attach_lineage_groups(provisional_mode = "strict")
+tr_v2 <- meta_v2 |> attach_lineage_groups()
 
-# Identical cross-class VP1 pair EF682343 / EF682352 MUST land in the same group
+# Curated vdpv_lineage_group auto-detected with zero unresolved training rows
+stopifnot(
+  identical(unique(tr_v2$grouping_source), "curated:vdpv_lineage_group"),
+  all(nzchar(tr_v2$lineage_group_id)),
+  # Madagascar PV1 nt_diff <= 2 records were corrected upstream to Sabin-like
+  !any(tr_v2$accession %in% c("OR778157", "OR778158", "OR778159"))
+)
+
+# Identical cross-class VP1 pair EF682343 / EF682352 MUST land in unified PV1-USA-2005-1
 g_amish <- tr_v2 |> filter(accession %in% c("EF682343", "EF682352"))
 stopifnot(
   nrow(g_amish) == 2L,
   g_amish$aligned_vp1_id[[1L]] == g_amish$aligned_vp1_id[[2L]],
-  g_amish$lineage_group_id[[1L]] == g_amish$lineage_group_id[[2L]]
+  identical(unique(g_amish$lineage_group_id), "PV1-USA-2005-1")
 )
 
-# French Guiana Nanopore technical replicate flagged cleanly
+# Technical replicate guardrails:
+#  - French Guiana Nanopore replicate (PQ467716/PQ467718) and true ISO-* same-isolate
+#    twins (e.g., GU390705/JX275133, AF405607/AF405662) are cleanly deduplicated.
+#  - Upstream ISO-* strain_name collisions with >2 nt VP1 divergence (China MZ150564-66,
+#    Angola AFP vs ENV OK634101/OK634146) are NOT falsely dropped.
 fg_rep <- tr_v2 |> filter(accession %in% c("PQ467716", "PQ467718"))
-stopifnot(nrow(fg_rep) == 2L, sum(fg_rep$is_technical_replicate) == 1L)
+hti_twin <- tr_v2 |> filter(accession %in% c("AF405607", "AF405662"))
+nga_twin <- tr_v2 |> filter(accession %in% c("GU390705", "JX275133"))
+chn_col <- tr_v2 |> filter(accession %in% c("MZ150564", "MZ150565", "MZ150566"))
+ang_col <- tr_v2 |> filter(accession %in% c("OK634101", "OK634146"))
+stopifnot(
+  nrow(fg_rep) == 2L, sum(fg_rep$is_technical_replicate) == 1L,
+  nrow(hti_twin) == 2L, sum(hti_twin$is_technical_replicate) == 1L,
+  nrow(nga_twin) == 2L, sum(nga_twin$is_technical_replicate) == 1L,
+  nrow(chn_col) == 3L, sum(chn_col$is_technical_replicate) == 0L,
+  nrow(ang_col) == 2L, sum(ang_col$is_technical_replicate) == 0L
+)
 
 # Balanced cluster weights equalize class totals within each serotype AND sum to N_units (not N_isolates!)
+# Also verify each active (virus_type, classifier_class, lineage_group_id) unit sums to 1.0
 tr_dedup <- tr_v2 |> filter(!is_technical_replicate)
+unit_sums <- tr_dedup |>
+  group_by(virus_type, classifier_class, lineage_group_id) |>
+  summarise(wf = sum(w_cluster_flat), we = sum(w_cluster_epoch), .groups = "drop")
+stopifnot(
+  max(abs(unit_sums$wf - 1.0)) < 1e-9,
+  max(abs(unit_sums$we - 1.0)) < 1e-9
+)
 w_bal <- compute_balanced_cluster_weights(tr_dedup)
 n_units <- nrow(distinct(tr_dedup, lineage_group_id, y))
 stopifnot(abs(sum(w_bal) - n_units) < 1e-9)

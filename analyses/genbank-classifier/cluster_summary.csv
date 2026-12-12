@@ -1,0 +1,7 @@
+"virus_type","classifier_class","n_isolates","n_groups","kish_neff","dn_med","dn_gk_med","dn_bg_med","ds_med"
+"PV1","cVDPV",259,9,3.75,7,3,4,24
+"PV1","iVDPV",50,7,4.88,11,3,9,17
+"PV2","cVDPV",1182,56,7.93,3,1,2,16
+"PV2","iVDPV",71,14,3.9,4,1,3,8
+"PV3","cVDPV",53,4,2.07,6,2,4,6
+"PV3","iVDPV",58,7,2.48,6,2,4,9

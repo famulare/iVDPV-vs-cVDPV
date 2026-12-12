@@ -110,6 +110,22 @@ def read_vp1_coordinates(coords_path: Path) -> dict[str, tuple[str, int, int, in
     return out
 
 
+def read_lineage_reconciliation(recon_path: Path, accessions: set[str]) -> dict[str, tuple[str, str]]:
+    """Return optional (specimen_replicate_group, reconciliation_action) per accession."""
+    out: dict[str, tuple[str, str]] = {}
+    if not recon_path.exists():
+        return out
+    with gzip.open(recon_path, "rt", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            acc = row.get("accession", "")
+            if acc in accessions:
+                out[acc] = (
+                    row.get("specimen_replicate_group", "").strip(),
+                    row.get("reconciliation_action", "").strip(),
+                )
+    return out
+
+
 def read_first_references(refs_path: Path, accessions: set[str]) -> dict[str, tuple[str, str]]:
     """Return first non-Direct-Submission (pubmed_id, title) per accession."""
     out: dict[str, tuple[str, str]] = {}
@@ -252,6 +268,8 @@ def main() -> None:
     meta_by_acc = {row["accession"]: row for row in vouched_rows}
     all_accs = set(meta_by_acc)
     refs_by_acc = read_first_references(final_dir / "source" / "normalized_tsv" / "references.tsv.gz", all_accs)
+    recon_path = final_dir / "audit" / "vdpv_lineage_reconciliation.tsv.gz"
+    recon_by_acc = read_lineage_reconciliation(recon_path, all_accs)
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     extracted_meta_rows: list[dict[str, object]] = []
@@ -339,11 +357,14 @@ def main() -> None:
             row = dict(meta_by_acc[acc])
             qc = qc_by_acc[acc]
             pmid, title = refs_by_acc.get(acc, ("", ""))
+            spec_rep, recon_act = recon_by_acc.get(acc, ("", ""))
             out_row: dict[str, object] = {col: row[col] for col in canonical_cols}
             out_row.update(
                 {
                     "pubmed_id": pmid,
                     "reference_title": title,
+                    "specimen_replicate_group": spec_rep,
+                    "vdpv_lineage_reconciliation_action": recon_act,
                     "vp1_ref_accession": ref_acc,
                     "vp1_ref_nt": expected_len,
                     "is_sabin_reference": "TRUE" if acc == ref_acc else "FALSE",
@@ -397,6 +418,8 @@ def main() -> None:
     extra_cols = [
         "pubmed_id",
         "reference_title",
+        "specimen_replicate_group",
+        "vdpv_lineage_reconciliation_action",
         "vp1_ref_accession",
         "vp1_ref_nt",
         "is_sabin_reference",
@@ -434,6 +457,14 @@ def main() -> None:
                 final_dir / "alignments" / "reference_region_coordinates.tsv"
             ),
             "build_manifest.json": sha256_file(final_dir / "audit" / "build_manifest.json"),
+            **(
+                {
+                    "vdpv_lineage_reconciliation.tsv.gz": sha256_file(recon_path),
+                    "vdpv_lineage_groups.tsv.gz": sha256_file(final_dir / "audit" / "vdpv_lineage_groups.tsv.gz"),
+                }
+                if recon_path.exists()
+                else {}
+            ),
         },
         "extraction_parameters": {
             "filter_virus_group": "poliovirus",

@@ -27,8 +27,9 @@ get_arg <- function(flag, default = NULL) {
 
 gatekeeper_tier <- get_arg("--tier", "primary")
 group_col_arg <- get_arg("--group-col", NULL)
+provisional_only <- "--provisional-only" %in% args
 provisional_mode <- get_arg("--provisional-mode", "strict")
-out_dir <- get_arg("--out-dir", file.path("analyses", "v2-prototype"))
+out_dir <- get_arg("--out-dir", file.path("analyses", "genbank-classifier", "ablation"))
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
 if (!interactive()) {
@@ -38,21 +39,36 @@ if (!interactive()) {
   }, add = TRUE)
 }
 
-cat(sprintf("=== v2 Prototype Benchmark (tier=%s, provisional_mode=%s) ===\n", gatekeeper_tier, provisional_mode))
+cat(sprintf("=== v2 Benchmark (tier=%s, provisional_only=%s) ===\n", gatekeeper_tier, provisional_only))
 
-meta_raw <- readRDS(file.path("analyses", "genbank-classifier", "processed_reference_meta.rds")) |>
+meta_raw <- load_v2_curated_metadata() |>
   filter(!is.na(classifier_class) | as.character(poliovirus_classification) == "VDPV")
 
 # 1. Recompute gatekeeper-split features across full reference table
 meta_v2 <- prepare_v2_reference_table(meta_raw, gatekeeper_tier = gatekeeper_tier)
-tr_v2 <- meta_v2 |>
-  filter(!is.na(y)) |>
+tr_input <- meta_v2 |> filter(!is.na(y))
+if (provisional_only) {
+  tr_input <- tr_input |> select(-any_of(c("vdpv_lineage_group", "emergence_group_id", "lineage_group_id", "vdpv_lineage_id")))
+}
+tr_v2 <- tr_input |>
   attach_lineage_groups(group_col = group_col_arg, provisional_mode = provisional_mode)
 
-cat("Grouping source:", unique(tr_v2$grouping_source), "\n")
-cat("Training rows:", nrow(tr_v2),
+grp_src <- unique(tr_v2$grouping_source)[[1L]]
+out_prefix <- if (startsWith(grp_src, "curated:")) "curated" else "provisional"
+
+cat("Grouping source:", grp_src, "| output prefix:", out_prefix, "\n")
+cat("Training rows (total):", nrow(tr_v2),
     "| technical replicates flagged:", sum(tr_v2$is_technical_replicate),
+    "| active training rows:", sum(!tr_v2$is_technical_replicate),
     "| distinct lineage groups:", n_distinct(tr_v2$lineage_group_id), "\n")
+if ("specimen_replicate_group" %in% names(tr_v2) && sum(tr_v2$is_technical_replicate) > 0L) {
+  rep_summary <- tr_v2 |>
+    filter(is_technical_replicate) |>
+    mutate(rep_prefix = sub("-.*", "", specimen_replicate_group)) |>
+    count(virus_type, rep_prefix, name = "n_flagged")
+  cat("Technical replicates deduplicated by type & prefix:\n")
+  print(as.data.frame(rep_summary), row.names = FALSE)
+}
 
 # Summarize cluster counts
 cluster_summary <- tr_v2 |>
@@ -218,20 +234,20 @@ tier_ablation |>
   as.data.frame() |>
   print(row.names = FALSE)
 
-# 6. Write prototype artifacts & GPEI plots (clearly labeled provisional)
+# 6. Write prototype artifacts & GPEI plots (prefixed by grouping source: curated_ vs provisional_)
 excel_spec <- generate_vead044_excel_lambda(full_fits$gen_vead044_nb_unified, gatekeeper_tier = gatekeeper_tier)
-write.csv(cluster_summary, file.path(out_dir, "provisional_cluster_summary.csv"), row.names = FALSE)
-write.csv(eval_loco$overall, file.path(out_dir, "provisional_loco_overall.csv"), row.names = FALSE)
-write.csv(eval_loco$ds_binned, file.path(out_dir, "provisional_loco_ds_binned.csv"), row.names = FALSE)
-write.csv(eval_loco$per_episode, file.path(out_dir, "provisional_loco_per_episode.csv"), row.names = FALSE)
-write.csv(eval_loco$cvdpv_n_transport, file.path(out_dir, "provisional_loco_cvdpv_n.csv"), row.names = FALSE)
-write.csv(ood_tbl, file.path(out_dir, "provisional_ood_env_vdpv.csv"), row.names = FALSE)
-write.csv(extrap_tbl, file.path(out_dir, "provisional_extrapolation_audit.csv"), row.names = FALSE)
-write.csv(tier_ablation, file.path(out_dir, "provisional_gatekeeper_tier_ablation.csv"), row.names = FALSE)
-write.csv(excel_spec$parameter_table, file.path(out_dir, "provisional_vead044_excel_params.csv"), row.names = FALSE)
+write.csv(cluster_summary, file.path(out_dir, paste0(out_prefix, "_cluster_summary.csv")), row.names = FALSE)
+write.csv(eval_loco$overall, file.path(out_dir, paste0(out_prefix, "_loco_overall.csv")), row.names = FALSE)
+write.csv(eval_loco$ds_binned, file.path(out_dir, paste0(out_prefix, "_loco_ds_binned.csv")), row.names = FALSE)
+write.csv(eval_loco$per_episode, file.path(out_dir, paste0(out_prefix, "_loco_per_episode.csv")), row.names = FALSE)
+write.csv(eval_loco$cvdpv_n_transport, file.path(out_dir, paste0(out_prefix, "_loco_cvdpv_n.csv")), row.names = FALSE)
+write.csv(ood_tbl, file.path(out_dir, paste0(out_prefix, "_ood_env_vdpv.csv")), row.names = FALSE)
+write.csv(extrap_tbl, file.path(out_dir, paste0(out_prefix, "_extrapolation_audit.csv")), row.names = FALSE)
+write.csv(tier_ablation, file.path(out_dir, paste0(out_prefix, "_gatekeeper_tier_ablation.csv")), row.names = FALSE)
+write.csv(excel_spec$parameter_table, file.path(out_dir, paste0(out_prefix, "_vead044_excel_params.csv")), row.names = FALSE)
 writeLines(
   c(
-    "# Provisional Excel LAMBDA formulas (locked unified saturating vead044 model; refresh after evgc#9)",
+    sprintf("# Excel LAMBDA formulas (locked unified saturating vead044 model; grouping=%s)", grp_src),
     "",
     "# Balanced/posterior cVDPV probability: =CVDPV_PROB(serotype, bg_nonsyn, d_s, [bg_exposure], [prior_c])",
     excel_spec$excel_lambda_posterior,
@@ -239,16 +255,16 @@ writeLines(
     "# Conditional log-likelihood ratio: =CVDPV_LLR(serotype, bg_nonsyn, d_s, [bg_exposure])",
     excel_spec$excel_lambda_llr
   ),
-  file.path(out_dir, "provisional_excel_lambda.txt")
+  file.path(out_dir, paste0(out_prefix, "_excel_lambda.txt"))
 )
 
 plot_vead044_trajectories(
   tr_fit, full_fits$gen_vead044_nb_unified,
-  out_path = file.path(out_dir, "provisional_vead044_trajectories.png")
+  out_path = file.path(out_dir, paste0(out_prefix, "_vead044_trajectories.png"))
 )
 plot_gpei_dnds_and_dtot_surfaces(
   tr_fit, full_fits$gen_vead044_nb_unified,
-  out_path = file.path(out_dir, "provisional_gpei_dnds_dtot_surfaces.png")
+  out_path = file.path(out_dir, paste0(out_prefix, "_gpei_dnds_dtot_surfaces.png"))
 )
 
-cat("\nWrote provisional v2 prototype outputs to:", out_dir, "\n")
+cat(sprintf("\nWrote %s v2 outputs to: %s\n", out_prefix, out_dir))

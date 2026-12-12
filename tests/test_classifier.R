@@ -1,12 +1,14 @@
-# Verification suite for the curated iVDPV-vs-cVDPV classifier and utilities.
+# Verification suite for the curated v2 iVDPV-vs-cVDPV classifier and utilities.
 # Run from the repository root: Rscript tests/test_classifier.R
 suppressPackageStartupMessages({
   library(tidyverse)
   library(mgcv)
-  library(pROC)
 })
 
 source(file.path("utils", "R", "common.R"))
+source(file.path("utils", "R", "validation.R"))
+source(file.path("utils", "R", "generative_models.R"))
+source(file.path("utils", "R", "scoring_export.R"))
 
 # --- 1. Sabin VP1 reference loader -------------------------------------------
 for (st in c("PV1", "PV2", "PV3")) {
@@ -86,30 +88,41 @@ stopifnot(
   s_amb$comparable_codons == 299L
 )
 
-# --- 3. Artifact & classification invariants ---------------------------------
+# --- 3. v2 Artifact, lineage-grouping, & classification invariants -----------
 art <- readRDS(file.path("analyses", "genbank-classifier", "classifier_artifacts.rds"))
 meta <- readRDS(file.path("analyses", "genbank-classifier", "processed_reference_meta.rds"))
 tr <- art$training_scores
 
 expected_keys <- c(
-  "mod3", "mod5", "mod_factor_dnds", "mod_independent_dnds",
-  "training_scores", "thresholds", "serotype_thresholds",
-  "dnds_contours", "dnyears_contours", "serotype_dnds_contours",
-  "color_map", "classifier_color_map", "relative_fitness_norm",
-  "model_comparison", "serotype_model_comparison", "source_manifest"
+  "schema_version", "primary_model_name", "primary_model", "gatekeeper_tier",
+  "gatekeeper_catalog", "grouping_source", "cluster_summary", "training_scores",
+  "loco_overall", "loco_ds_binned", "loco_per_episode", "loco_cvdpv_n",
+  "loco_amish_spillover", "chronological_holdout", "ood_env_vdpv",
+  "extrapolation_audit", "prior_scenarios", "excel_export",
+  "color_map", "classifier_color_map", "source_manifest"
 )
-stopifnot(all(expected_keys %in% names(art)))
 stopifnot(
-  identical(names(art$mod_independent_dnds), c("PV1", "PV2", "PV3")),
-  all(c("cVDPVness", "cVDPVness_factor", "cVDPVness_independent") %in% names(tr)),
-  all(c("pooled", "serotype_factor", "independent_serotype") %in% art$serotype_thresholds$model),
-  all(c("All", "PV1", "PV2", "PV3") %in% art$serotype_thresholds$scope)
+  all(expected_keys %in% names(art)),
+  identical(art$schema_version, "v2.0"),
+  identical(art$primary_model_name, "gen_vead044_nb_unified"),
+  identical(art$gatekeeper_tier, "primary"),
+  identical(art$grouping_source, "curated:vdpv_lineage_group"),
+  art$primary_model$convergence == 0L,
+  all(c("llr", "llr_se", "p_balanced", "cVDPVness", "support_flag",
+        "loco_llr", "loco_p_balanced", "relative_fitness_proxy_vead044") %in% names(tr)),
+  all(c("All", "PV1", "PV2", "PV3") %in% art$loco_overall$scope),
+  all(c("gpei_2016_2024_pv1", "gpei_2016_2024_pv2", "gpei_2016_2024_pv3") %in% art$prior_scenarios$scenario)
 )
 
-# Canonical Sabin-parent wild strains must remain wild (no legacy heuristic corruption)
+# Canonical Sabin-parent wild strains must remain wild and marked out_of_scope_wild
 wild_parents <- meta |>
   filter(accession %in% c("AY082689", "V01149", "AY082690", "AY082680", "AY082684", "V01132", "AY082685"))
-stopifnot(nrow(wild_parents) == 7L, all(as.character(wild_parents$poliovirus_classification) == "wild"))
+stopifnot(
+  nrow(wild_parents) == 7L,
+  all(as.character(wild_parents$poliovirus_classification) == "wild"),
+  all(wild_parents$support_flag == "out_of_scope_wild"),
+  all(is.na(wild_parents$cVDPVness))
+)
 
 # nOPV-related classes are present and labeled; cVDPV-n is included in training as cVDPV
 stopifnot(
@@ -118,12 +131,33 @@ stopifnot(
   all(as.character(tr$classifier_class[tr$poliovirus_classification == "cVDPV-n"]) == "cVDPV")
 )
 
-# In-frame VP1 deletions are retained and contribute to d_n
+# In-frame VP1 deletions are retained and contribute to d_n_bg
 stopifnot(sum(tr$indel_codons > 0L) >= 8L, all(!tr$has_frameshift))
 
-# Prediction works cleanly on new (d_n, d_s) inputs and polarity is P(cVDPV)
-probe <- tibble(d_n = c(2, 25), d_s = c(25, 100))
-p <- as.numeric(predict(art$mod3, newdata = probe, type = "response"))
-stopifnot(p[[1L]] > 0.8, p[[2L]] < 0.2)
+# Prediction works cleanly on new (d_n_bg, d_s) inputs, obeys polarity, and matches Excel export bit-exactly
+probe <- tibble(
+  virus_type = factor(c("PV2", "PV2", "PV2", "PV1"), levels = c("PV1", "PV2", "PV3")),
+  bg_nonsynonymous_codons = c(1L, 20L, 0L, 2L),
+  d_s = c(30, 80, 0, 85),
+  bg_exposure = c(1.0, 1.0, 1.0, 1.0),
+  gk_assessable_codons = c(1L, 1L, 1L, 4L),
+  gk_nonsynonymous_codons = c(1L, 1L, 0L, 4L)
+)
+pr <- predict_vead044_nb(art$primary_model, probe)
+xl <- score_from_exported_params(
+  art$excel_export$parameter_table,
+  serotype = probe$virus_type,
+  bg_nonsyn = probe$bg_nonsynonymous_codons,
+  d_s = probe$d_s,
+  bg_exposure = probe$bg_exposure
+)
+stopifnot(
+  pr$p_balanced[[1L]] > 0.70,   # PV2 low d_n_bg at d_s=30 -> cVDPV-like
+  pr$p_balanced[[2L]] < 0.05,   # PV2 high d_n_bg at d_s=80 -> iVDPV-like
+  abs(pr$p_balanced[[3L]] - 0.50) < 0.05,  # Sabin origin -> neutral
+  pr$p_balanced[[4L]] > 0.90,   # Silent high-d_s PV1 circulation -> cVDPV-like (no d_s=85 bend-back!)
+  max(abs(pr$llr - xl$llr)) < 1e-10,
+  max(abs(pr$p_balanced - xl$p_balanced)) < 1e-10
+)
 
-cat("All classifier and codon-divergence tests PASSED.\n")
+cat("All v2 classifier, curated-artifact, codon-divergence, and Excel-parity tests PASSED.\n")

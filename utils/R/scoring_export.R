@@ -44,16 +44,32 @@ compose_triage_score <- function(llr,
 }
 
 default_gpei_prior_scenarios <- function() {
-  # Neutral 50/50 is the canonical prior-free sequence readout.
-  # Epidemiological priors are kept explicitly outside the fitted model so
-  # surveillance teams can substitute published GPEI emergence vs. iVDPV counts
-  # (or local SIA / cessation context) without re-fitting.
+  # Verified published GPEI cVDPV emergence-group vs. WHO Global iVDPV Registry
+  # priors alongside the canonical prior-free (0.50) sequence evidence baseline.
+  #
+  # Sources (all fetch-verified from open-access PMC XML / tables):
+  #   - iVDPV Registry (1962-July 2024; n = 184 patients, 189 serotype isolations):
+  #     Estivariz, Krow-Lucal, & Mach (2024), Pathogens 13(12):1128,
+  #     DOI: 10.3390/pathogens13121128, PMID: 39770387, PMCID: PMC11677883.
+  #     Post-Switch (2016-Jul 2024) serotype totals verified from Fig. 1 & Sec 3.2.1:
+  #     PV1 = 21 (15 + 5 + 1), PV2 = 16 (14 + 2 + 0; 6 strictly in 2017-2024; 2 nOPV2 in Egypt 2022),
+  #     PV3 = 30 (18 + 7 + 5).
+  #   - cVDPV1 & cVDPV3 emergences (2016-Jun 2024):
+  #     Bigouette et al. (2023), MMWR 72(14):366-371 (PMC10078846: 12 cVDPV1, 4 cVDPV3 since 2016)
+  #     + Namageyo-Funa et al. (2024), MMWR 73(41):909-916 (PMC11486351: 0 new cVDPV1/cVDPV3 Jan 2023-Jun 2024).
+  #   - cVDPV2 emergences (1 May 2016 - 1 Aug 2024):
+  #     Peak et al. (2024), Vaccines 12(12):1308, Table 1 (PMID: 39771970, PMC11680014):
+  #     98 total cVDPV2 emergences (80 mOPV2/tOPV + 18 nOPV2).
   tribble(
-    ~scenario,               ~prior_c, ~cost_ratio_c_over_i, ~notes,
-    "neutral_equal_cost",        0.50,                  1.0, "Prior-free sequence evidence (cVDPVness = plogis(LLR))",
-    "neutral_10x_c_cost",        0.50,                 10.0, "Neutral prior with 10x cost for missing cVDPV",
-    "post_cessation_low_opv",    0.20,                 10.0, "Illustrative late post-cessation / low-OPV setting (user-adjustable)",
-    "post_sia_high_opv",         0.80,                 10.0, "Illustrative recent OPV SIA / active emergence setting (user-adjustable)"
+    ~scenario,                        ~serotype, ~time_window,       ~n_c_events, ~n_i_events, ~prior_c,    ~prior_odds, ~cost_ratio_c_over_i, ~source_citation, ~notes,
+    "neutral_equal_cost",             "All",     "Prior-free",       NA_integer_, NA_integer_, 0.5000,      1.000,        1.0, "Canonical prior-free readout", "Balanced sequence evidence: cVDPVness = plogis(LLR)",
+    "neutral_10x_c_cost",             "All",     "Prior-free",       NA_integer_, NA_integer_, 0.5000,      1.000,       10.0, "Canonical prior-free readout", "Neutral prior with 10x cost for missing cVDPV",
+    "gpei_2016_2024_pv1",             "PV1",     "2016-mid-2024",            12L,         21L, 12 / 33,     12 / 21,     10.0, "Bigouette MMWR 2023 (PMC10078846) + Namageyo-Funa MMWR 2024 (PMC11486351); Estivariz Pathogens 2024 (PMC11677883)", "Global bOPV-era independent cVDPV1 emergences (12) vs. WHO Registry iVDPV1 detections (21)",
+    "gpei_2016_2024_pv2",             "PV2",     "May 2016-Aug 2024",        98L,         16L, 98 / 114,    98 / 16,     10.0, "Peak Vaccines 2024 Table 1 (PMC11680014); Estivariz Pathogens 2024 (PMC11677883)", "Post-Switch global cVDPV2 emergences (80 mOPV2/tOPV + 18 nOPV2) vs. 2016-2024 iVDPV2 detections (16)",
+    "gpei_2017_2024_postswitch_pv2",  "PV2",     "2017-Aug 2024",            98L,          6L, 98 / 104,    98 / 6,      10.0, "Peak Vaccines 2024 Table 1 (PMC11680014); Estivariz Pathogens 2024 Abstract (PMC11677883)", "Strict post-Switch iVDPV2 window (6 cases 2017-2024) vs. post-Switch cVDPV2 emergences (98)",
+    "gpei_2021_2024_nopv2",           "PV2",     "Mar 2021-Aug 2024",        18L,          2L, 18 / 20,     18 / 2,      10.0, "Peak Vaccines 2024 Table 1 (PMC11680014); Estivariz Pathogens 2024 Sec 3.2.1 (PMC11677883)", "nOPV2-derived cVDPV2 emergences (18) vs. nOPV2-linked iVDPV2 cases (2, Egypt 2022)",
+    "gpei_2016_2024_pv3",             "PV3",     "2016-mid-2024",             4L,         30L,  4 / 34,      4 / 30,     10.0, "Bigouette MMWR 2023 (PMC10078846) + Namageyo-Funa MMWR 2024 (PMC11486351); Estivariz Pathogens 2024 (PMC11677883)", "Global bOPV-era cVDPV3 emergences (4 through Jun 2024) vs. WHO Registry iVDPV3 detections (30)",
+    "post_cessation_low_opv",         "All",     "Illustrative",     NA_integer_, NA_integer_, 0.2000,      0.250,       10.0, "User-adjustable sensitivity scenario", "Illustrative polio-free / post-OPV-cessation setting where chronic PID shedding dominates"
   )
 }
 
@@ -461,4 +477,128 @@ plot_gpei_dnds_and_dtot_surfaces <- function(training_df, vead044_fit, out_path 
     ggsave(out_path, combined, width = 13.0, height = 7.8, units = "in")
   }
   combined
+}
+
+plot_vead044_trajectory_residuals <- function(training_df, vead044_fit, out_path = NULL) {
+  p <- vead044_fit$params
+  means <- .vead044_means(p, training_df$d_s, training_df$virus_type, training_df$bg_exposure, vead044_fit$ds_buffer)
+  res_df <- training_df |>
+    mutate(
+      mu = if_else(y == 1L, means$mu_c, means$mu_i),
+      resid_raw = bg_nonsynonymous_codons - mu
+    )
+
+  plt <- ggplot(res_df, aes(x = d_s, y = resid_raw, color = classifier_class)) +
+    geom_hline(yintercept = 0, linetype = "dashed", color = "#333333") +
+    geom_jitter(alpha = 0.25, size = 1.2, width = 0.25, height = 0.2) +
+    geom_smooth(aes(weight = w_cluster_epoch), method = "loess", se = TRUE, span = 0.85, linewidth = 0.9) +
+    facet_grid(classifier_class ~ virus_type, scales = "free_y") +
+    scale_color_manual(values = c(iVDPV = "#00a1e4", cVDPV = "#dc0073")) +
+    coord_cartesian(xlim = c(0, 105)) +
+    labs(
+      x = "synonymous VP1 codon differences (d_s)",
+      y = "raw residual (observed d_n_bg - fitted mu)",
+      title = "Generative trajectory residuals by serotype and class (cluster-epoch-weighted LOESS)",
+      subtitle = "Highlights VDPV-threshold left-truncation at d_s <= 3 and early PV3 NAg3a/VP1-105 divergence"
+    ) +
+    theme_bw() +
+    theme(legend.position = "none")
+
+  if (!is.null(out_path)) {
+    ggsave(out_path, plt, width = 12.5, height = 5.8, units = "in")
+  }
+  plt
+}
+
+plot_cvdpvness_by_class <- function(meta_scored, color_map, out_path = NULL) {
+  proj_classes <- c("Sabin-like", "nOPV", "nOPV-L", "VDPV", "VDPV-n", "iVDPV", "cVDPV", "cVDPV-n")
+  df <- meta_scored |>
+    filter(as.character(poliovirus_classification) %in% proj_classes, !is.na(p_balanced)) |>
+    mutate(
+      poliovirus_classification = factor(as.character(poliovirus_classification), levels = proj_classes),
+      is_directional = !grepl("indeterminate|qc_fail", support_flag)
+    )
+
+  plt <- ggplot(df, aes(x = poliovirus_classification, y = p_balanced, color = poliovirus_classification)) +
+    annotate("rect", xmin = -Inf, xmax = Inf, ymin = 1 / 3, ymax = 2 / 3, fill = "#eeeeee", alpha = 0.7) +
+    geom_hline(yintercept = 0.50, linetype = "dashed", color = "#444444") +
+    geom_jitter(aes(alpha = is_directional), width = 0.26, height = 0, size = 1.1) +
+    geom_boxplot(outlier.shape = NA, fill = NA, color = "#222222", width = 0.45, linewidth = 0.45) +
+    facet_grid(. ~ virus_type) +
+    scale_color_manual(values = color_map, guide = "none") +
+    scale_alpha_manual(values = c(`FALSE` = 0.18, `TRUE` = 0.60), name = "Directional\n(|LLR| >= log 2,\n95% CI off 0)") +
+    coord_cartesian(ylim = c(0, 1)) +
+    labs(
+      x = NULL,
+      y = "balanced cVDPVness = plogis(LLR | d_s)",
+      title = "Prior-free d_s-conditional cVDPVness across Sabin-derived poliovirus classes",
+      subtitle = "Shaded band = weak/indeterminate zone (|LLR| < log 2); Sabin-like & nOPV-L sit neutrally near 0.50; long-term env VDPVs score iVDPV-like"
+    ) +
+    theme_bw() +
+    theme(axis.text.x = element_text(angle = 35, hjust = 1))
+
+  if (!is.null(out_path)) {
+    ggsave(out_path, plt, width = 13.0, height = 4.6, units = "in")
+  }
+  plt
+}
+
+plot_vead044_relative_fitness <- function(meta_scored, color_map, out_path = NULL) {
+  proj_classes <- c("Sabin-like", "nOPV", "nOPV-L", "VDPV", "VDPV-n", "iVDPV", "cVDPV", "cVDPV-n")
+  df <- meta_scored |>
+    filter(as.character(poliovirus_classification) %in% proj_classes, !is.na(relative_fitness_proxy_vead044)) |>
+    mutate(poliovirus_classification = factor(as.character(poliovirus_classification), levels = proj_classes))
+
+  p1 <- ggplot(df, aes(x = poliovirus_classification, y = relative_fitness_proxy_vead044, color = poliovirus_classification)) +
+    geom_jitter(width = 0.26, height = 0, alpha = 0.30, size = 1.1) +
+    geom_boxplot(outlier.shape = NA, fill = NA, color = "#222222", width = 0.45, linewidth = 0.45) +
+    facet_grid(. ~ virus_type) +
+    scale_color_manual(values = color_map, guide = "none") +
+    coord_cartesian(ylim = c(0, 1.03)) +
+    labs(
+      x = NULL,
+      y = "relative_fitness_proxy_vead044",
+      title = "Mechanistic deleterious-load infectivity proxy (Wong, Gauld, & Famulare 2023)",
+      subtitle = "0.95^((2200/900) * max(d_n_bg - mu_C(d_s, serotype), 0)) — sequence-based mechanistic proxy, NOT an empirically fitted transmission rate"
+    ) +
+    theme_bw() +
+    theme(axis.text.x = element_text(angle = 35, hjust = 1))
+
+  if (!is.null(out_path)) {
+    ggsave(out_path, p1, width = 13.0, height = 4.4, units = "in")
+  }
+  p1
+}
+
+plot_prior_sensitivity_curves <- function(prior_tbl, out_path = NULL) {
+  sel <- prior_tbl |>
+    filter(scenario %in% c(
+      "neutral_equal_cost", "gpei_2016_2024_pv1", "gpei_2016_2024_pv2",
+      "gpei_2016_2024_pv3", "post_cessation_low_opv"
+    )) |>
+    mutate(label = sprintf("%s (prior = %.2f)", scenario, prior_c))
+
+  llr_grid <- seq(-8, 8, by = 0.1)
+  curve_df <- expand_grid(llr = llr_grid, sel) |>
+    mutate(posterior_c = stats::plogis(llr + stats::qlogis(prior_c)))
+
+  plt <- ggplot(curve_df, aes(x = llr, y = posterior_c, color = label)) +
+    geom_vline(xintercept = 0, linetype = "dashed", color = "#555555") +
+    geom_hline(yintercept = 0.5, linetype = "dotted", color = "#777777") +
+    geom_line(linewidth = 1.0) +
+    scale_x_continuous(breaks = seq(-8, 8, by = 2)) +
+    coord_cartesian(ylim = c(0, 1)) +
+    labs(
+      x = "Sequence conditional log-likelihood ratio: LLR(d_n_bg | d_s, serotype)",
+      y = "Posterior P(cVDPV | sequence, prior)",
+      color = "Epidemiological prior",
+      title = "Composing sequence LLR with published GPEI 2016–2024 & post-cessation priors",
+      subtitle = "Identical LLR maps cleanly to context-specific posterior probability without refitting the sequence model"
+    ) +
+    theme_bw()
+
+  if (!is.null(out_path)) {
+    ggsave(out_path, plt, width = 10.0, height = 4.6, units = "in")
+  }
+  plt
 }

@@ -18,6 +18,59 @@ suppressPackageStartupMessages({
 
 # --- 1. Reference feature preparation with gatekeeper split ------------------
 
+load_v2_curated_metadata <- function(project_dir = getwd(),
+                                     data_dir = file.path("data", "curated"),
+                                     min_vp1_coverage = 0.95,
+                                     allow_frameshift = FALSE,
+                                     allow_internal_stop = FALSE) {
+  meta_path <- file.path(project_dir, data_dir, "poliovirus_vp1_metadata.tsv.gz")
+  if (!file.exists(meta_path)) stop("Curated metadata not found: ", meta_path)
+
+  retained <- c("Sabin-like", "nOPV", "nOPV-L", "VDPV", "VDPV-n", "iVDPV", "cVDPV", "cVDPV-n", "wild")
+  raw <- readr::read_tsv(
+    meta_path,
+    col_types = readr::cols(.default = readr::col_character()),
+    na = character(),
+    show_col_types = FALSE
+  ) |>
+    mutate(
+      sequence_length_nt = as.integer(sequence_length_nt),
+      vp1_ref_nt = as.integer(vp1_ref_nt),
+      vp1_non_gap_nt = as.integer(vp1_non_gap_nt),
+      vp1_acgt_nt = as.integer(vp1_acgt_nt),
+      vp1_ambig_nt = as.integer(vp1_ambig_nt),
+      vp1_coverage_frac = as.numeric(vp1_coverage_frac),
+      vp1_internal_del_nt = as.integer(vp1_internal_del_nt),
+      vp1_internal_del_events = as.integer(vp1_internal_del_events),
+      vp1_internal_del_codons = as.integer(vp1_internal_del_codons),
+      engineered_or_construct = engineered_or_construct == "TRUE",
+      is_sabin_reference = is_sabin_reference == "TRUE",
+      vp1_has_frameshift = vp1_has_frameshift == "TRUE",
+      vp1_has_misphased_gap = vp1_has_misphased_gap == "TRUE",
+      vp1_has_internal_stop = vp1_has_internal_stop == "TRUE"
+    ) |>
+    filter(
+      virus_type %in% c("PV1", "PV2", "PV3"),
+      curation_status == "vouched",
+      !engineered_or_construct,
+      !is_sabin_reference,
+      poliovirus_classification %in% retained,
+      vp1_coverage_frac >= min_vp1_coverage
+    )
+
+  if (!allow_frameshift) raw <- raw |> filter(!vp1_has_frameshift)
+  if (!allow_internal_stop) raw <- raw |> filter(!vp1_has_internal_stop)
+
+  raw |>
+    mutate(
+      classifier_class = case_when(
+        poliovirus_classification %in% c("cVDPV", "cVDPV-n") ~ "cVDPV",
+        poliovirus_classification == "iVDPV" ~ "iVDPV",
+        TRUE ~ NA_character_
+      )
+    )
+}
+
 parse_collection_year <- function(collection_date, collection_year_earliest = NULL) {
   d <- as.character(collection_date)
   yr_str <- ifelse(grepl("^[0-9]{4}", d), substr(d, 1L, 4L), NA_character_)
@@ -297,6 +350,88 @@ build_provisional_lineage_groups <- function(df,
     select(-.iso_clean, -.iso_no_platform, -.iso_day_stem, -.tech_rep_key)
 }
 
+.flag_curated_technical_replicates <- function(df,
+                                               project_dir = getwd(),
+                                               data_dir = file.path("data", "curated"),
+                                               iso_max_nt_diff = 2L) {
+  # Flag confirmed same-specimen / same-isolate technical re-sequencing twins:
+  #   - `REP-*` in `specimen_replicate_group` (e.g., French Guiana Illumina/Nanopore pair).
+  #   - `ISO-*` in `specimen_replicate_group` ONLY when pairwise unambiguous VP1 distance
+  #     to the kept representative is <= iso_max_nt_diff (2 nt). This deduplicates genuine
+  #     same-isolate re-sequencing twins (e.g., Hispaniola AF405607-35 vs AF405662-90 and
+  #     Nigeria/Chad KX162* NGS vs JX27*/KP143* VP1 twins) while protecting against upstream
+  #     `strain_name` collisions (e.g., generic `strain_name == "cVDPV"` or AFP vs ENV pairs)
+  #     and distinct co-circulating intrahost variants sharing an `isolate_name`.
+  n <- nrow(df)
+  is_rep <- rep(FALSE, n)
+
+  if (!"specimen_replicate_group" %in% names(df)) {
+    # Regex fallback when specimen_replicate_group column is absent
+    iso_clean <- trimws(as.character(df$isolate_name))
+    iso_base <- sub("_+$", "", sub("_(nanopore|illumina|minion|ont)$", "", iso_clean, ignore.case = TRUE))
+    key <- ifelse(
+      nzchar(iso_base) & grepl("_(nanopore|illumina|minion|ont)$|_+$", iso_clean, ignore.case = TRUE),
+      paste0(df$lineage_group_id, "::", iso_base),
+      df$accession
+    )
+    return(duplicated(key))
+  }
+
+  sg <- trimws(as.character(df$specimen_replicate_group))
+  scope_rank <- case_when(
+    df$sequence_scope == "complete_genome" ~ 1L,
+    df$sequence_scope == "capsid" ~ 2L,
+    df$sequence_scope == "vp1_complete" ~ 3L,
+    TRUE ~ 4L
+  )
+  acgt_n <- if ("vp1_acgt_nt" %in% names(df)) as.integer(df$vp1_acgt_nt) else rep(900L, n)
+
+  # Load aligned VP1 strings lazily only for serotypes that have multi-row ISO-* groups
+  multi_sgs <- names(which(table(sg[nzchar(sg)]) >= 2L))
+  iso_sgs <- multi_sgs[grepl("^ISO-", multi_sgs)]
+  rep_sgs <- multi_sgs[grepl("^REP-", multi_sgs)]
+
+  for (g in rep_sgs) {
+    idx <- which(sg == g)
+    ord <- idx[order(scope_rank[idx], -acgt_n[idx], df$accession[idx])]
+    if (length(ord) >= 2L) is_rep[ord[-1L]] <- TRUE
+  }
+
+  if (length(iso_sgs) > 0L) {
+    serotypes_needed <- unique(as.character(df$virus_type[sg %in% iso_sgs]))
+    seqs_by_vt <- map(serotypes_needed, function(vt) {
+      read_fasta_sequences(file.path(project_dir, data_dir, sprintf("%s_vp1.fasta.gz", vt)))
+    }) |> set_names(serotypes_needed)
+
+    vp1_nt_diff <- function(s1, s2) {
+      c1 <- split_chars(s1); c2 <- split_chars(s2)
+      valid <- (c1 %in% .UNAMBIGUOUS_BASES) & (c2 %in% .UNAMBIGUOUS_BASES)
+      sum(valid & (c1 != c2))
+    }
+
+    for (g in iso_sgs) {
+      idx <- which(sg == g)
+      ord <- idx[order(scope_rank[idx], -acgt_n[idx], df$accession[idx])]
+      vt <- as.character(df$virus_type[[ord[[1L]]]])
+      seqs <- seqs_by_vt[[vt]]
+      kept <- ord[[1L]]
+      for (cand in ord[-1L]) {
+        s_cand <- unname(seqs[[df$accession[[cand]]]])
+        d_min <- min(vapply(kept, function(k_idx) {
+          vp1_nt_diff(s_cand, unname(seqs[[df$accession[[k_idx]]]]))
+        }, integer(1L)))
+        if (d_min <= iso_max_nt_diff) {
+          is_rep[[cand]] <- TRUE
+        } else {
+          kept <- c(kept, cand)
+        }
+      }
+    }
+  }
+
+  is_rep
+}
+
 attach_lineage_groups <- function(df,
                                   group_col = NULL,
                                   specimen_col = NULL,
@@ -306,7 +441,7 @@ attach_lineage_groups <- function(df,
   provisional_mode <- match.arg(provisional_mode)
 
   # Auto-detect curated emergence/lineage column if caller did not specify one
-  curated_candidates <- c("emergence_group_id", "lineage_group_id", "vdpv_lineage_id")
+  curated_candidates <- c("vdpv_lineage_group", "emergence_group_id", "lineage_group_id", "vdpv_lineage_id")
   if (is.null(group_col)) {
     present <- intersect(curated_candidates, names(df))
     if (length(present) > 0L) group_col <- present[[1L]]
@@ -315,19 +450,35 @@ attach_lineage_groups <- function(df,
   if (!is.null(group_col) && group_col %in% names(df)) {
     out <- df |>
       mutate(
-        lineage_group_id = as.character(.data[[group_col]]),
+        lineage_group_id = trimws(as.character(.data[[group_col]])),
         grouping_source = paste0("curated:", group_col)
       )
     if (any(is.na(out$lineage_group_id) | !nzchar(out$lineage_group_id))) {
-      stop("Curated group column '", group_col, "' contains missing/blank values.")
+      n_bad <- sum(is.na(out$lineage_group_id) | !nzchar(out$lineage_group_id))
+      stop("Curated group column '", group_col, "' contains ", n_bad, " missing/blank values.")
     }
+    tech_rep <- .flag_curated_technical_replicates(out, project_dir = project_dir, data_dir = data_dir)
     if (!is.null(specimen_col) && specimen_col %in% names(out)) {
-      out <- out |> mutate(specimen_group_id = as.character(.data[[specimen_col]]))
+      out <- out |>
+        mutate(
+          specimen_group_id = as.character(.data[[specimen_col]]),
+          is_technical_replicate = tech_rep
+        )
+    } else if ("specimen_replicate_group" %in% names(out)) {
+      out <- out |>
+        mutate(
+          specimen_group_id = if_else(
+            nzchar(specimen_replicate_group) & grepl("^CLONE-", specimen_replicate_group),
+            specimen_replicate_group,
+            paste0(lineage_group_id, "::epoch_", ds_epoch)
+          ),
+          is_technical_replicate = tech_rep
+        )
     } else {
       out <- out |>
         mutate(
           specimen_group_id = paste0(lineage_group_id, "::epoch_", ds_epoch),
-          is_technical_replicate = if ("is_technical_replicate" %in% names(out)) is_technical_replicate else FALSE
+          is_technical_replicate = tech_rep
         )
     }
   } else {
@@ -341,24 +492,25 @@ attach_lineage_groups <- function(df,
       )
   }
 
-  # Attach epoch-nested cluster weights:
-  #   - Each (lineage_group_id, class) gets total weight 1 distributed equally
-  #     across its occupied (ds_epoch) bins, and equally across isolates in a bin.
-  #   - Weights sum to N_clusters (NOT N_isolates!) so REML/AIC/SEs reflect the
-  #     true cluster count rather than inflated clonal counts.
+  # Attach epoch-nested cluster weights computed ONLY over non-replicate records
+  # (technical replicates receive weight 0 so every (lineage_group_id, class) sums
+  # to exactly 1.0 after deduplication).
+  # Weights sum to N_clusters (NOT N_isolates!) so REML/AIC/SEs reflect the
+  # true cluster count rather than inflated clonal counts.
   out |>
+    mutate(.active = !is_technical_replicate) |>
     group_by(virus_type, classifier_class, lineage_group_id, ds_epoch) |>
-    mutate(.n_in_epoch = n()) |>
+    mutate(.n_in_epoch = sum(.active)) |>
     ungroup() |>
     group_by(virus_type, classifier_class, lineage_group_id) |>
     mutate(
-      .n_in_group = n(),
-      .n_epochs = n_distinct(ds_epoch),
-      w_cluster_flat = 1 / .n_in_group,
-      w_cluster_epoch = 1 / (.n_epochs * .n_in_epoch)
+      .n_in_group = sum(.active),
+      .n_epochs = n_distinct(ds_epoch[.active]),
+      w_cluster_flat = if_else(.active & .n_in_group > 0L, 1 / .n_in_group, 0),
+      w_cluster_epoch = if_else(.active & .n_epochs > 0L & .n_in_epoch > 0L, 1 / (.n_epochs * .n_in_epoch), 0)
     ) |>
     ungroup() |>
-    select(-.n_in_epoch, -.n_in_group, -.n_epochs)
+    select(-.active, -.n_in_epoch, -.n_in_group, -.n_epochs)
 }
 
 compute_balanced_cluster_weights <- function(df, base_weight_col = "w_cluster_epoch") {

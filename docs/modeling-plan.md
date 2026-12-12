@@ -1,8 +1,8 @@
 # Statistical Modeling & Validation Plan (Classifier v2 Revision)
 
-*Status: Locked v2 modeling & validation design (post-`vead044` integration, cross-model review synthesis, and unified saturating trajectory lock). Modeling, grouped-CV, and Excel export infrastructure is implemented and unit-tested in `utils/R/` and `tests/test_v2_modeling.R`; production outputs in `analyses/genbank-classifier/` remain untouched pending curated lineage groups.*  
-*Pinned data baseline: `enterovirus-genbank-curated` Release 5.4.0 (`n = 1,707` training VP1 sequences: PV1 50 iVDPV / 291 cVDPV; PV2 71 iVDPV / 1,183 cVDPV incl. 25 cVDPV-n; PV3 58 iVDPV / 54 cVDPV).*  
-*Upstream dependency: [famulare/enterovirus-genbank-curated#9](https://github.com/famulare/enterovirus-genbank-curated/issues/9) (VDPV emergence / patient lineage grouping).*
+*Status: Promoted into production (`analyses/genbank-classifier/`) on curated `enterovirus-genbank-curated` Release 5.5.0 (`feat/vdpv-lineage-groups`, `n = 1,673` active training isolates across `96` curated `vdpv_lineage_group`s after deduplicating `45` confirmed technical replicates; all production tests passing). Will be refreshed cleanly once upstream `5.5.0` merges to `main`.*  
+*Curated baseline: `enterovirus-genbank-curated` Release 5.5.0 (`n = 1,718` complete-VP1 training sequences → `1,673` active after replicate dedup: PV1 `7` iVDPV / `9` cVDPV groups; PV2 `14` iVDPV / `56` cVDPV incl. `4` cVDPV-n groups; PV3 `7` iVDPV / `4` cVDPV groups).*  
+*Upstream dependency: [famulare/enterovirus-genbank-curated#9](https://github.com/famulare/enterovirus-genbank-curated/issues/9) (`vdpv_lineage_group` landed on `feat/vdpv-lineage-groups`; Stage 2 unclassified `VDPV` grouping and minor `specimen_replicate_group` collision fixes pending upstream merge).*
 
 ---
 
@@ -185,12 +185,10 @@ Validation infrastructure is built **before** selecting the final model specific
 4. **Pipeline hygiene**: Retire `mod5` (`years`), fold in-frame codon deletions into `bg_nonsynonymous_codons`, replace hardcoded `abs(d_n - 3)` with `relative_fitness_proxy_vead044` (excess `d_n_bg` above fitted $\mu_{C,s}(t_s)$ under `vead044`'s $s_{\text{inf,del}} = -0.05$), and ship both the $(d_s, d_n^{\text{bg}})$ contour surface (with constant-$D_{\text{tot}}$ diagonals) and the transformed $(D_{\text{tot}}, d_n^{\text{bg}}/D_{\text{tot}})$ GPEI view.
 5. **Closed-form Excel `LAMBDA` packaging**: GAMMALN-free self-contained Excel 365 `LAMBDA` formulas (`=CVDPV_PROB(...)` and `=CVDPV_LLR(...)`) backed by automated `< 1e-10` R-vs-Excel numerical parity tests.
 
-### Remaining data-dependent checks (to resolve once `enterovirus-genbank-curated#9` ships curated lineage groups)
-1. **Final model confirmation on curated emergence/patient groups**:
-   - Re-run `analyses/v2-prototype/run_v2_benchmark.R --group-col <curated_col>` after refreshing `data/curated/` via `scripts/extract_curated_data.py`.
-   - Confirm whether the locked unified saturating NB model (`omega_neut = 0`) beats or ties the `+ omega_neut * t_s` drift extension, linear-slope NB, class-specific dispersion, `+ d_n_gk` factor, and `glmer` on curated LOCO-CV, chronological holdout, `cVDPV-n` transportability, and OOD environmental `VDPV`s.
-   - Verify whether upstream data-hygiene audits (`OR778157`–`59`, `GU390705`–`06`, `PQ467716`/`PQ467718`) change any PV1/PV2/PV3 group summaries.
-2. **Published GPEI reference prior table**:
-   - Compile verified published GPEI baseline counts (e.g., post-Switch cVDPV2 emergences vs. reported iVDPV2 detections; PV1/PV3 context) to populate `default_gpei_prior_scenarios()` alongside the neutral `0.50` default.
-3. **Production promotion**:
-   - Promote the certified v2 model, GPEI plots, v2 `classifier_artifacts.rds` schema, updated `README.md`, updated [test_classifier.R](file:///Users/famulare/git/famulare/iVDPV-vs-cVDPV/tests/test_classifier.R), and final Excel workbook/formula instructions into `analyses/genbank-classifier/`.
+### Remaining Research & Manuscript Follow-Ups (post-v2 promotion)
+1. **Upstream refresh upon `enterovirus-genbank-curated` `5.5.0` merge**:
+   - Re-run `extract_curated_data.py` → `analyses/genbank-classifier/distinguish_i_from_c.R` → `tests/test_classifier.R` & `tests/test_v2_modeling.R` once `feat/vdpv-lineage-groups` merges to `main` (incorporating any upstream fixes to `specimen_replicate_group` `ISO-*` collisions).
+2. **Early-$d_s$ VDPV-definition left-truncation (`d_s <= 3`)**:
+   - Trajectory residual analysis (`analyses/genbank-classifier/vead044_trajectory_residuals.png`) shows that conditioning training strictly on VDPV-threshold isolates (`nt_diff >= 6` for PV2, `>= 10` for PV1/PV3) creates left-truncation at `d_s <= 3` (only high-$d_n$ isolates clear the VDPV threshold when $d_s$ is tiny), pulling $\tau_{\text{rev}}$ down to `0.82` and slightly overpredicting early `d_n_bg` across `d_s = 4–15`. For the upcoming manuscript, evaluate explicitly modeling the VDPV inclusion truncation (or anchoring `d_s = 0..5` with `Sabin-like` sequences) alongside PV1 vs. PV2 late-`iVDPV` curvature.
+3. **PV3 mechanistic hypothesis (`VP1-105` + NAg3a `VP1-287/288/290`)**:
+   - All 4 curated `cVDPV3` outbreaks independently carry `VP1-105` (`M105T`, 4/4 vs. 4/7 `iVDPV3`) and `VP1-290` (`D290E/N`, 4/4 vs. 0/7 representative `iVDPV3`, plus `VP1-287/288` in 3/4 vs. 0/7), driving the early-$d_s$ PV3 inversion while long-branch OOD environmental `VDPV3`s (`d_s = 55–114`) follow the standard `iVDPV` trajectory. Test whether Sabin-3-specific NAg3a/CD155 early selection holds once additional GPEI/CDC PV3 sequences are available; keep PV3 partially pooled and explicitly flagged `pv3_limited_support` in the operational scorer.
