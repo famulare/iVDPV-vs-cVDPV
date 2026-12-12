@@ -78,48 +78,91 @@ format_llr_predictions <- function(llr, llr_se, newdata, clamp_llr = 25) {
 
 # --- 2. Primary family: vead044 generative immigration-purging NB model ------
 #
-# Orthogonalized vead044 ODE trajectory (Wong, Gauld, & Famulare 2023):
-#   - Shared early saturating transient alpha_s * (1 - exp(-t_s / tau)):
-#     captures the rapid deleterious-equilibrium rise n_eq (vead044 Fig. 2E) plus
-#     any residual serotype-specific secondary early VP1 reversions beyond primary
-#     gatekeepers G_s. Crucially, serotype variation is an ADDITIVE early burst
-#     rather than a multiplicative slope distortion—so PV3's early offset never
-#     inflates its long-term d_s = 80 slope!
-#   - Post-transient long-term slopes:
-#       cVDPV: omega_c * t_s  (purifying selection -> neutral nonsynonymous clock)
-#       iVDPV: omega_i * t_s, where omega_i = omega_c + delta_omega > omega_c
-#              (relaxed/absent inter-host infectivity purging -> sustained drift)
-#   - Exposure-adjusted expected integer background counts:
-#       mu_C(t_s, s) = E * [ alpha_s * (1 - exp(-t_s / tau)) + omega_c * t_s ]
-#       mu_I(t_s, s) = E * [ alpha_s * (1 - exp(-t_s / tau)) + omega_i * t_s ]
-#     where t_s = d_s + ds_buffer (default 0.5) and E = bg_exposure.
+# LOCKED PRIMARY FORM (`trajectory_form = "unified_saturating"`):
+#   Both regimes k in {C, I} share the exact same vead044 immigration-purging +
+#   finite permissive-site saturation ODE, parameterized by nonnegative purging /
+#   saturation rates kappa_I >= 0 and kappa_C = kappa_I + delta_kappa (delta_kappa > 0)
+#   with implied saturation ceilings M_k = omega_0 / kappa_k:
+#
+#     mu_{k, s}(t_s) = E * [ alpha_s * (1 - exp(-t_s / tau_rev))
+#                            + omega_0 * phi_sat(kappa_k, t_s)
+#                            + omega_neut * t_s ]
+#
+#   where phi_sat(kappa, t_s) = (1 - exp(-kappa * t_s)) / kappa -> t_s as kappa -> 0,
+#   t_s = d_s + ds_buffer (default 0.5), E = bg_exposure, and omega_neut = 0 by default
+#   (optional nested drift check when `include_neutral_drift = TRUE`).
 #
 #   Guaranteed biological & algebraic invariants:
-#     * As t_s -> 0: mu_C / mu_I -> 1  =>  exact LLR -> 0 (origin neutrality).
-#     * For all t_s > 0: mu_I > mu_C strictly everywhere (trajectories never cross).
-#     * Marginalizing a Gamma(theta, theta) multiplicative lineage-rate random effect
-#       yields exact Negative Binomial predictive counts with Var = mu + mu^2 / theta
-#       (quadratic tail variance ~ d_s^2 preventing high-d_s overconfidence).
-#     * With shared theta_C = theta_I = theta, lgamma terms cancel identically ->
-#       1-line Excel formula strictly decreasing in y with zero lower-tail artifact!
+#     * Linear iVDPV is simply the smooth nested boundary kappa_I -> 0 (M_I -> Inf),
+#       while cVDPV bends smoothly to finite M_C = omega_0 / kappa_C.
+#     * Exact origin symmetry: as t_s -> 0, mu_C / mu_I -> 1  =>  LLR -> 0.
+#     * Strict ordering everywhere: delta_kappa > 0 => kappa_C > kappa_I =>
+#       phi_sat(kappa_C, t_s) < phi_sat(kappa_I, t_s) => mu_C < mu_I for all t_s > 0.
+#     * Additive serotype burst alpha_s * (1 - exp(-t_s / tau_rev)) with symmetric
+#       hierarchical shrinkage across PV1/PV2/PV3 (never distorts high-d_s asymptotes).
+#     * Shared Negative Binomial dispersion theta (Gamma(theta, theta) multiplicative
+#       between-lineage rate marginalization -> Var = mu + mu^2 / theta): cancels all
+#       lgamma terms identically -> strict monotonicity in y, zero lower-tail artifact,
+#       and closed-form GAMMALN-free 1-line Excel LAMBDA.
+#
+# NESTED COMPARISON FORM (`trajectory_form = "linear"`):
+#     mu_{k, s}(t_s) = E * [ alpha_s * (1 - exp(-t_s / tau_rev)) + omega_k * t_s ]
+#   with omega_i = omega_c + delta_omega.
 
-.vead044_unpack <- function(par, shared_dispersion = TRUE, allow_serotype_offsets = TRUE,
-                            allow_ivdpv_early_shift = FALSE) {
+.phi_sat <- function(kappa, t_s) {
+  # Numerically exact evaluation of (1 - exp(-kappa * t_s)) / kappa with smooth
+  # limit -> t_s as kappa -> 0. Matches Excel's 3rd-order Taylor cutoff z < 1e-4
+  # to < 1e-13 relative error with zero transient 0/0 divisions.
+  z <- kappa * t_s
+  k_safe <- ifelse(kappa > 0, kappa, 1.0)
+  ifelse(z < 1e-4, t_s * (1 - 0.5 * z + (z^2) / 6), -expm1(-z) / k_safe)
+}
+
+.vead044_unpack <- function(par,
+                            trajectory_form = c("unified_saturating", "linear"),
+                            shared_dispersion = TRUE,
+                            allow_serotype_offsets = TRUE,
+                            allow_ivdpv_early_shift = FALSE,
+                            include_neutral_drift = FALSE) {
+  trajectory_form <- match.arg(trajectory_form)
   idx <- 1L
-  log_alpha_base <- par[[idx]]; idx <- idx + 1L
   if (allow_serotype_offsets) {
-    alpha_pv1 <- exp(log_alpha_base)
-    alpha_pv2 <- exp(log_alpha_base + par[[idx]]); idx <- idx + 1L
-    alpha_pv3 <- exp(log_alpha_base + par[[idx]]); idx <- idx + 1L
+    alpha_pv1 <- exp(par[[idx]]); idx <- idx + 1L
+    alpha_pv2 <- exp(par[[idx]]); idx <- idx + 1L
+    alpha_pv3 <- exp(par[[idx]]); idx <- idx + 1L
   } else {
-    alpha_pv1 <- exp(log_alpha_base)
+    alpha_pv1 <- exp(par[[idx]]); idx <- idx + 1L
     alpha_pv2 <- alpha_pv1
     alpha_pv3 <- alpha_pv1
   }
   tau <- exp(par[[idx]]); idx <- idx + 1L
-  omega_c <- exp(par[[idx]]); idx <- idx + 1L
-  delta_omega <- exp(par[[idx]]); idx <- idx + 1L
-  omega_i <- omega_c + delta_omega
+
+  if (trajectory_form == "unified_saturating") {
+    omega_0 <- exp(par[[idx]]); idx <- idx + 1L
+    kappa_i <- exp(par[[idx]]); idx <- idx + 1L
+    delta_kappa <- exp(par[[idx]]); idx <- idx + 1L
+    kappa_c <- kappa_i + delta_kappa
+    omega_neut <- if (include_neutral_drift) exp(par[[idx]]) else 0.0
+    if (include_neutral_drift) idx <- idx + 1L
+
+    m_c <- omega_0 / kappa_c
+    m_i <- omega_0 / kappa_i
+    omega_c <- NA_real_
+    delta_omega <- NA_real_
+    omega_i <- NA_real_
+  } else {
+    omega_c <- exp(par[[idx]]); idx <- idx + 1L
+    delta_omega <- exp(par[[idx]]); idx <- idx + 1L
+    omega_i <- omega_c + delta_omega
+    omega_0 <- NA_real_
+    kappa_c <- NA_real_
+    kappa_i <- NA_real_
+    delta_kappa <- NA_real_
+    m_c <- Inf
+    m_i <- Inf
+    omega_neut <- 0.0
+  }
+
   ivdpv_early_mult <- if (allow_ivdpv_early_shift) exp(par[[idx]]) else 1.0
   if (allow_ivdpv_early_shift) idx <- idx + 1L
 
@@ -127,9 +170,16 @@ format_llr_predictions <- function(llr, llr_se, newdata, clamp_llr = 25) {
   theta_i <- if (shared_dispersion) theta_c else exp(par[[idx]])
 
   list(
+    trajectory_form = trajectory_form,
     alpha = c(PV1 = alpha_pv1, PV2 = alpha_pv2, PV3 = alpha_pv3),
     tau = tau,
-    kappa_c = 1 / tau,
+    omega_0 = omega_0,
+    kappa_c = kappa_c,
+    kappa_i = kappa_i,
+    delta_kappa = delta_kappa,
+    m_c = m_c,
+    m_i = m_i,
+    omega_neut = omega_neut,
     omega_c = omega_c,
     delta_omega = delta_omega,
     omega_i = omega_i,
@@ -145,8 +195,13 @@ format_llr_predictions <- function(llr, llr_se, newdata, clamp_llr = 25) {
   a_s <- unname(p$alpha[as.character(virus_type)])
   burst <- a_s * (1 - exp(-t_s / p$tau))
 
-  base_c <- burst + p$omega_c * t_s
-  base_i <- (p$ivdpv_early_mult * burst) + p$omega_i * t_s
+  if (identical(p$trajectory_form, "unified_saturating")) {
+    base_c <- burst + p$omega_0 * .phi_sat(p$kappa_c, t_s) + p$omega_neut * t_s
+    base_i <- (p$ivdpv_early_mult * burst) + p$omega_0 * .phi_sat(p$kappa_i, t_s) + p$omega_neut * t_s
+  } else {
+    base_c <- burst + p$omega_c * t_s
+    base_i <- (p$ivdpv_early_mult * burst) + p$omega_i * t_s
+  }
 
   list(
     mu_c = pmax(exp_fac * base_c, 1e-6),
@@ -168,20 +223,26 @@ format_llr_predictions <- function(llr, llr_se, newdata, clamp_llr = 25) {
 }
 
 fit_vead044_nb <- function(train_df,
+                           trajectory_form = c("unified_saturating", "linear"),
                            shared_dispersion = TRUE,
                            allow_serotype_offsets = TRUE,
                            allow_ivdpv_early_shift = FALSE,
+                           include_neutral_drift = FALSE,
                            ds_buffer = 0.5,
-                           serotype_shrink_sd = 0.50,
+                           serotype_shrink_sd = 0.75,
                            use_balanced_weights = TRUE,
                            include_gatekeeper_factor = FALSE,
                            include_joint_ds = FALSE) {
+  trajectory_form <- match.arg(trajectory_form)
   df <- train_df |> filter(!is.na(y), !is.na(bg_nonsynonymous_codons), !is.na(d_s))
-  y_cnt <- as.numeric(df$bg_nonsynonymous_codons)
-  cls <- as.integer(df$y)
-  d_s <- as.numeric(df$d_s)
-  vt <- as.character(df$virus_type)
-  bg_exp <- as.numeric(df$bg_exposure)
+  y_int <- as.integer(round(as.numeric(df$bg_nonsynonymous_codons)))
+  y_uniq <- sort(unique(y_int))
+  y_map <- match(y_int, y_uniq)
+  lgamma_y1 <- lgamma(y_int + 1)
+  is_c <- as.integer(df$y) == 1L
+  t_s <- pmax(as.numeric(df$d_s), 0) + ds_buffer
+  vt_idx <- match(as.character(df$virus_type), c("PV1", "PV2", "PV3"))
+  exp_fac <- pmax(as.numeric(df$bg_exposure), 1e-4)
 
   w <- if (use_balanced_weights) {
     compute_balanced_cluster_weights(df, base_weight_col = "w_cluster_epoch")
@@ -189,14 +250,30 @@ fit_vead044_nb <- function(train_df,
     df$w_cluster_epoch
   }
 
-  init_par <- c(log_alpha_base = log(2.0))
-  if (allow_serotype_offsets) init_par <- c(init_par, d_alpha_pv2 = -0.3, d_alpha_pv3 = 0.3)
-  init_par <- c(
-    init_par,
-    log_tau = log(6.0),
-    log_omega_c = log(0.05),
-    log_delta_omega = log(0.18)
-  )
+  init_par <- if (allow_serotype_offsets) {
+    c(log_alpha_pv1 = log(1.8), log_alpha_pv2 = log(1.0), log_alpha_pv3 = log(2.5))
+  } else {
+    c(log_alpha_base = log(1.5))
+  }
+
+  if (trajectory_form == "unified_saturating") {
+    init_par <- c(
+      init_par,
+      log_tau = log(2.0),
+      log_omega_0 = log(0.22),
+      log_kappa_i = log(0.001),
+      log_delta_kappa = log(0.06)
+    )
+    if (include_neutral_drift) init_par <- c(init_par, log_omega_neut = log(0.02))
+  } else {
+    init_par <- c(
+      init_par,
+      log_tau = log(6.0),
+      log_omega_c = log(0.05),
+      log_delta_omega = log(0.18)
+    )
+  }
+
   if (allow_ivdpv_early_shift) init_par <- c(init_par, log_ivdpv_early_mult = 0.0)
   init_par <- c(init_par, log_theta_c = log(6.0))
   if (!shared_dispersion) init_par <- c(init_par, log_theta_i = log(4.0))
@@ -204,29 +281,67 @@ fit_vead044_nb <- function(train_df,
   neg_log_post <- function(par) {
     p <- .vead044_unpack(
       par,
+      trajectory_form = trajectory_form,
       shared_dispersion = shared_dispersion,
       allow_serotype_offsets = allow_serotype_offsets,
-      allow_ivdpv_early_shift = allow_ivdpv_early_shift
+      allow_ivdpv_early_shift = allow_ivdpv_early_shift,
+      include_neutral_drift = include_neutral_drift
     )
-    m <- .vead044_means(p, d_s, vt, bg_exp, ds_buffer = ds_buffer)
-    mu_obs <- ifelse(cls == 1L, m$mu_c, m$mu_i)
-    th_obs <- ifelse(cls == 1L, p$theta_c, p$theta_i)
+    a_s <- unname(p$alpha)[vt_idx]
+    burst <- a_s * (1 - exp(-t_s / p$tau))
+    if (trajectory_form == "unified_saturating") {
+      base_c <- burst + p$omega_0 * .phi_sat(p$kappa_c, t_s) + p$omega_neut * t_s
+      base_i <- (p$ivdpv_early_mult * burst) + p$omega_0 * .phi_sat(p$kappa_i, t_s) + p$omega_neut * t_s
+    } else {
+      base_c <- burst + p$omega_c * t_s
+      base_i <- (p$ivdpv_early_mult * burst) + p$omega_i * t_s
+    }
+    mu_obs <- pmax(exp_fac * ifelse(is_c, base_c, base_i), 1e-6)
 
-    ll <- stats::dnbinom(round(y_cnt), mu = mu_obs, size = th_obs, log = TRUE)
+    if (shared_dispersion) {
+      th <- p$theta_c
+      lg_term <- (lgamma(y_uniq + th) - lgamma(th))[y_map] - lgamma_y1
+      ll <- lg_term + th * log(th / (th + mu_obs)) + y_int * log(mu_obs / (th + mu_obs))
+    } else {
+      th_c <- p$theta_c; th_i <- p$theta_i
+      lg_c <- (lgamma(y_uniq + th_c) - lgamma(th_c))[y_map] - lgamma_y1
+      lg_i <- (lgamma(y_uniq + th_i) - lgamma(th_i))[y_map] - lgamma_y1
+      th_obs <- ifelse(is_c, th_c, th_i)
+      lg_term <- ifelse(is_c, lg_c, lg_i)
+      ll <- lg_term + th_obs * log(th_obs / (th_obs + mu_obs)) + y_int * log(mu_obs / (th_obs + mu_obs))
+    }
     if (any(!is.finite(ll))) return(1e12)
 
-    # Weakly informative biological priors (anchored to vead044 scale; prevent
-    # boundary degeneracy while letting data dominate well-supported parameters)
-    pen <- 0.5 * ((log(p$alpha[["PV1"]]) - log(2.0)) / 1.5)^2 +
-      0.5 * ((log(p$tau) - log(6.0)) / 1.0)^2 +
-      0.5 * ((log(p$omega_c) - log(0.05)) / 1.5)^2 +
-      0.5 * ((log(p$delta_omega) - log(0.18)) / 1.5)^2 +
+    # Weakly informative biological priors (anchored to vead044 scale; symmetric
+    # hierarchical shrinkage across PV1/PV2/PV3; natural-scale Half-Normal prior
+    # on kappa_i + smooth C^inf lower barrier so linear iVDPV (kappa_i -> 0) is
+    # well-conditioned for BFGS without pulling kappa_i upward).
+    log_alphas <- log(p$alpha)
+    mean_la <- mean(log_alphas)
+    pen <- 0.5 * ((mean_la - log(1.5)) / 1.5)^2 +
       0.5 * ((log(p$theta_c) - log(6.0)) / 1.2)^2
     if (allow_serotype_offsets) {
-      d2 <- log(p$alpha[["PV2"]] / p$alpha[["PV1"]])
-      d3 <- log(p$alpha[["PV3"]] / p$alpha[["PV1"]])
-      pen <- pen + 0.5 * (d2^2 + d3^2) / (serotype_shrink_sd^2)
+      pen <- pen + 0.5 * sum((log_alphas - mean_la)^2) / (serotype_shrink_sd^2)
     }
+
+    if (trajectory_form == "unified_saturating") {
+      log_ki <- log(p$kappa_i)
+      pen <- pen +
+        0.5 * ((log(p$tau) - log(3.0)) / 1.0)^2 +
+        0.5 * ((log(p$omega_0) - log(0.22)) / 1.2)^2 +
+        0.5 * (p$kappa_i / 0.10)^2 +
+        1e-3 * exp(pmin(-2.0 * (log_ki + 8.5), 40)) +
+        0.5 * ((log(p$delta_kappa) - log(0.05)) / 1.5)^2
+      if (include_neutral_drift) {
+        pen <- pen + 0.5 * ((log(p$omega_neut) - log(0.02)) / 1.2)^2
+      }
+    } else {
+      pen <- pen +
+        0.5 * ((log(p$tau) - log(6.0)) / 1.0)^2 +
+        0.5 * ((log(p$omega_c) - log(0.05)) / 1.5)^2 +
+        0.5 * ((log(p$delta_omega) - log(0.18)) / 1.5)^2
+    }
+
     if (!shared_dispersion) {
       pen <- pen + 0.5 * ((log(p$theta_i) - log(5.0)) / 1.2)^2
     }
@@ -242,7 +357,7 @@ fit_vead044_nb <- function(train_df,
     fn = neg_log_post,
     method = "BFGS",
     hessian = TRUE,
-    control = list(maxit = 500, reltol = 1e-10)
+    control = list(maxit = 400, reltol = 1e-8)
   )
 
   vcov_par <- tryCatch({
@@ -260,14 +375,18 @@ fit_vead044_nb <- function(train_df,
     vcov = vcov_par,
     params = .vead044_unpack(
       opt$par,
+      trajectory_form = trajectory_form,
       shared_dispersion = shared_dispersion,
       allow_serotype_offsets = allow_serotype_offsets,
-      allow_ivdpv_early_shift = allow_ivdpv_early_shift
+      allow_ivdpv_early_shift = allow_ivdpv_early_shift,
+      include_neutral_drift = include_neutral_drift
     ),
     convergence = opt$convergence,
+    trajectory_form = trajectory_form,
     shared_dispersion = shared_dispersion,
     allow_serotype_offsets = allow_serotype_offsets,
     allow_ivdpv_early_shift = allow_ivdpv_early_shift,
+    include_neutral_drift = include_neutral_drift,
     ds_buffer = ds_buffer,
     gk_fit = gk_fit,
     ds_fit = ds_fit,
@@ -371,12 +490,20 @@ predict_vead044_nb <- function(fit_obj, newdata) {
     p_plus <- fit_obj$par; p_plus[[j]] <- p_plus[[j]] + eps_fd
     p_minus <- fit_obj$par; p_minus[[j]] <- p_minus[[j]] - eps_fd
     u_plus <- .vead044_unpack(
-      p_plus, fit_obj$shared_dispersion, fit_obj$allow_serotype_offsets,
-      fit_obj$allow_ivdpv_early_shift
+      p_plus,
+      trajectory_form = fit_obj$trajectory_form,
+      shared_dispersion = fit_obj$shared_dispersion,
+      allow_serotype_offsets = fit_obj$allow_serotype_offsets,
+      allow_ivdpv_early_shift = fit_obj$allow_ivdpv_early_shift,
+      include_neutral_drift = isTRUE(fit_obj$include_neutral_drift)
     )
     u_minus <- .vead044_unpack(
-      p_minus, fit_obj$shared_dispersion, fit_obj$allow_serotype_offsets,
-      fit_obj$allow_ivdpv_early_shift
+      p_minus,
+      trajectory_form = fit_obj$trajectory_form,
+      shared_dispersion = fit_obj$shared_dispersion,
+      allow_serotype_offsets = fit_obj$allow_serotype_offsets,
+      allow_ivdpv_early_shift = fit_obj$allow_ivdpv_early_shift,
+      include_neutral_drift = isTRUE(fit_obj$include_neutral_drift)
     )
     l_plus <- .nb_llr_from_params(u_plus, y_cnt, d_s, vt, bg_exp, fit_obj$ds_buffer, fit_obj$shared_dispersion)
     l_minus <- .nb_llr_from_params(u_minus, y_cnt, d_s, vt, bg_exp, fit_obj$ds_buffer, fit_obj$shared_dispersion)
@@ -628,24 +755,48 @@ build_v2_model_specs <- function() {
       hgam_reml_bg = make_hgam_reml_spec(use_bg = TRUE),
       glm_discrim_raw = make_discrim_glm_spec(y ~ d_n + log1p(d_s) + virus_type, "glm_discrim_raw"),
       glm_discrim_gk_split = make_discrim_glm_spec(y ~ d_n_bg + d_n_gk + log1p(d_s) + virus_type, "glm_discrim_gk_split"),
-      gen_vead044_nb_shared = list(
-        fit = function(tr) fit_vead044_nb(tr, shared_dispersion = TRUE, allow_serotype_offsets = TRUE,
-                                          allow_ivdpv_early_shift = FALSE, include_gatekeeper_factor = FALSE),
+      gen_vead044_nb_unified = list(
+        fit = function(tr) fit_vead044_nb(
+          tr, trajectory_form = "unified_saturating",
+          shared_dispersion = TRUE, allow_serotype_offsets = TRUE,
+          allow_ivdpv_early_shift = FALSE, include_neutral_drift = FALSE,
+          include_gatekeeper_factor = FALSE
+        ),
         predict = predict_vead044_nb
       ),
-      gen_vead044_nb_class_disp = list(
-        fit = function(tr) fit_vead044_nb(tr, shared_dispersion = FALSE, allow_serotype_offsets = TRUE,
-                                          allow_ivdpv_early_shift = FALSE, include_gatekeeper_factor = FALSE),
+      gen_vead044_nb_unified_drift = list(
+        fit = function(tr) fit_vead044_nb(
+          tr, trajectory_form = "unified_saturating",
+          shared_dispersion = TRUE, allow_serotype_offsets = TRUE,
+          allow_ivdpv_early_shift = FALSE, include_neutral_drift = TRUE,
+          include_gatekeeper_factor = FALSE
+        ),
         predict = predict_vead044_nb
       ),
-      gen_vead044_nb_plus_gk = list(
-        fit = function(tr) fit_vead044_nb(tr, shared_dispersion = TRUE, allow_serotype_offsets = TRUE,
-                                          allow_ivdpv_early_shift = FALSE, include_gatekeeper_factor = TRUE),
+      gen_vead044_nb_unified_class_disp = list(
+        fit = function(tr) fit_vead044_nb(
+          tr, trajectory_form = "unified_saturating",
+          shared_dispersion = FALSE, allow_serotype_offsets = TRUE,
+          allow_ivdpv_early_shift = FALSE, include_neutral_drift = FALSE,
+          include_gatekeeper_factor = FALSE
+        ),
         predict = predict_vead044_nb
       ),
-      gen_vead044_nb_ivdpv_early = list(
-        fit = function(tr) fit_vead044_nb(tr, shared_dispersion = TRUE, allow_serotype_offsets = TRUE,
-                                          allow_ivdpv_early_shift = TRUE, include_gatekeeper_factor = FALSE),
+      gen_vead044_nb_unified_plus_gk = list(
+        fit = function(tr) fit_vead044_nb(
+          tr, trajectory_form = "unified_saturating",
+          shared_dispersion = TRUE, allow_serotype_offsets = TRUE,
+          allow_ivdpv_early_shift = FALSE, include_neutral_drift = FALSE,
+          include_gatekeeper_factor = TRUE
+        ),
+        predict = predict_vead044_nb
+      ),
+      gen_vead044_nb_linear = list(
+        fit = function(tr) fit_vead044_nb(
+          tr, trajectory_form = "linear",
+          shared_dispersion = TRUE, allow_serotype_offsets = TRUE,
+          allow_ivdpv_early_shift = FALSE, include_gatekeeper_factor = FALSE
+        ),
         predict = predict_vead044_nb
       ),
       gen_glmer_pois_lognorm = list(
@@ -653,9 +804,12 @@ build_v2_model_specs <- function() {
         predict = predict_glmer_pois_lognorm
       ),
       gen_vead044_joint_ds = list(
-        fit = function(tr) fit_vead044_nb(tr, shared_dispersion = TRUE, allow_serotype_offsets = TRUE,
-                                          allow_ivdpv_early_shift = FALSE, include_gatekeeper_factor = FALSE,
-                                          include_joint_ds = TRUE),
+        fit = function(tr) fit_vead044_nb(
+          tr, trajectory_form = "unified_saturating",
+          shared_dispersion = TRUE, allow_serotype_offsets = TRUE,
+          allow_ivdpv_early_shift = FALSE, include_neutral_drift = FALSE,
+          include_gatekeeper_factor = FALSE, include_joint_ds = TRUE
+        ),
         predict = predict_vead044_nb
       )
     )

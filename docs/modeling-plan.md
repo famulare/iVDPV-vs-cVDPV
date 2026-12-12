@@ -1,6 +1,6 @@
 # Statistical Modeling & Validation Plan (Classifier v2 Revision)
 
-*Status: Consolidated pre-implementation design checkpoint (post-`vead044` integration and cross-model review synthesis; no code changes yet).*  
+*Status: Locked v2 modeling & validation design (post-`vead044` integration, cross-model review synthesis, and unified saturating trajectory lock). Modeling, grouped-CV, and Excel export infrastructure is implemented and unit-tested in `utils/R/` and `tests/test_v2_modeling.R`; production outputs in `analyses/genbank-classifier/` remain untouched pending curated lineage groups.*  
 *Pinned data baseline: `enterovirus-genbank-curated` Release 5.4.0 (`n = 1,707` training VP1 sequences: PV1 50 iVDPV / 291 cVDPV; PV2 71 iVDPV / 1,183 cVDPV incl. 25 cVDPV-n; PV3 58 iVDPV / 54 cVDPV).*  
 *Upstream dependency: [famulare/enterovirus-genbank-curated#9](https://github.com/famulare/enterovirus-genbank-curated/issues/9) (VDPV emergence / patient lineage grouping).*
 
@@ -96,29 +96,28 @@ Crucially, `vead044` found **no detectable deleterious cost of $n_{\text{nonsyn,
 
 ### 3.2 VP1 site decomposition (literature-anchored, Sabin-local)
 For each serotype $s \in \{\text{PV1}, \text{PV2}, \text{PV3}\}$, partition VP1 codon differences from the matching Sabin reference (`AY184219` / `AY184220` / `AY184221`) into:
-- **$d_n^{\text{gk}}$**: nonsynonymous substitutions at **literature-defined canonical VP1 gatekeeper / attenuating / suppressor sites** $\mathcal{G}_s$ (strictly anchored to established poliovirus reversion literature—e.g. Stern et al. 2017, Famulare et al. 2015, Kew et al. 2005, Minor / Almond / Macadam / Bouchard / Georgescu—not data-mined from training frequencies and not derived from WPV).
-  - *Initial literature candidates to verify and freeze (see Open Question 1)*:
-    - **PV2**: `VP1-143` (`U2909C`, primary); evaluate whether secondary Stern et al. VP1 sites (`U2523C` / `U3320A`) belong in $\mathcal{G}_{\text{PV2}}$.
-    - **PV1**: canonical VP1 attenuation/ts/reversion sites (`VP1-106`, `VP1-88`, `VP1-90`, `VP1-99`, etc., verified against primary literature).
-    - **PV3**: canonical VP1 attenuation/suppressor sites (`VP1-6` `T6I` / `C2493U`, `VP1-54` `A54V/T` suppressor of `VP3-91`, plus any other strictly literature-backed VP1 reversion sites).
+- **$d_n^{\text{gk}}$**: nonsynonymous substitutions at **literature-defined canonical VP1 gatekeeper / attenuating / suppressor sites** $\mathcal{G}_s$ (strictly anchored to established poliovirus reversion literature—Stern et al. 2017, Famulare et al. 2015, Kew et al. 2005, Minor / Almond / Macadam / Bouchard / Georgescu—not data-mined from training frequencies and not derived from WPV). Frozen and codon-verified against `AY184219`/`AY184220`/`AY184221` in [vp1_gatekeeper_sites.csv](file:///Users/famulare/git/famulare/iVDPV-vs-cVDPV/data/reference/vp1_gatekeeper_sites.csv):
+  - **`primary` tier (default)**: **PV1** `VP1-88, 90, 99, 106`; **PV2** `VP1-143` (`U2909C`); **PV3** `VP1-6` (`C2493U`), `VP1-54` (`VP3-91` suppressor).
+  - **`expanded` tier (ablation)**: adds Sabin-vs-parent VP1 substitutions (`PV1-36, 95, 134`; `PV3-286`) and Stern et al. nonsynonymous `PV2-280` (`U3320A`; confirmed `U2523C` at `VP1-14` is synonymous and excluded).
 - **$d_n^{\text{bg}} = d_n - d_n^{\text{gk}}$**: non-gatekeeper VP1 nonsynonymous differences (including in-frame internal codon deletions).
 - **$d_s$**: synonymous VP1 codon differences (neutral molecular clock proxy, $t \propto d_s$; note multiple-hit Hamming saturation as a documented limitation above `d_s ≳ 100`).
 
-**Count-scale convention**: Fit count likelihoods to the **raw integer count** `nonsynonymous_codons_bg` with exposure offset $\log(\text{assessable\_codons\_bg} / \text{vp1\_codons\_bg})$, rather than rescaled non-integer `d_n`.
+**Count-scale convention**: Fit count likelihoods to the **raw integer count** `bg_nonsynonymous_codons` with exact assessable-codon exposure $E = \text{bg\_assessable\_codons} / \text{bg\_total\_codons}$, rather than rescaled non-integer `d_n`.
 
-### 3.3 Generative trajectory model conditional on $d_s$
-Conditioning on $d_s$ removes both Term 2 (GenBank duration/ascertainment) and Term 3 (GenBank class prevalence), modeling the forward evolutionary process using a small-$d_s$ clock buffer $t_s = d_s + c$ (e.g. $c \approx 0.5$, or integrating over latent time $t \mid d_s$) so $(d_n, d_s) = (0, 0)$ is well-defined and neutral:
+### 3.3 Locked Generative Trajectory Model Conditional on $d_s$
+Conditioning on $d_s$ removes both Term 2 (GenBank duration/ascertainment) and Term 3 (GenBank class prevalence), modeling the forward evolutionary process using a small-$d_s$ clock buffer $t_s = d_s + c$ ($c = 0.5$) so $(d_n^{\text{bg}}, d_s) = (0, 0)$ is well-defined and neutral:
 
-1. **Background non-gatekeeper trajectory $P(d_n^{\text{bg}} \mid d_s, \text{class}, s)$**:
-   Directly implied by the `vead044` immigration–purging + neutral-clock ODE:
-   - **Under `cVDPV`** (mutation–purging saturation to $n_{\text{eq}}$ + shallow neutral nonsynonymous slope $\omega_{\text{neut}}$):
-     $$\mu_C(d_s, s) = n_{\text{eq}, s}\!\left(1 - e^{-\kappa_{C, s}\, t_s}\right) + \omega_{\text{neut}, s}\, t_s$$
-   - **Under `iVDPV`** (weakened/absent inter-host purging $\kappa_I \ll \kappa_C$ and/or elevated intrahost nonsynonymous rate $\omega_I$):
-     $$\mu_I(d_s, s) = \frac{\omega_{\text{del}, I, s}}{\kappa_{I, s}}\!\left(1 - e^{-\kappa_{I, s}\, t_s}\right) + \omega_{\text{neut}, I, s}\, t_s \quad \xrightarrow{\;\kappa_I \to 0\;} \quad \omega_{I, s}\, t_s$$
-   - **Biological properties guaranteed by structure**:
-     - *Early overlap floor & analytic separability*: as $d_s \to 0$, both regimes share an elevated initial slope ($\approx \omega_{\text{del}} + \omega_{\text{neut}}$) and diverge only on the purging timescale $d_s \gtrsim 1/\kappa_C$ (~1 year / `d_s ≈ 10–15`). The model naturally outputs $\text{LLR} \approx 0$ (indeterminate) in the early transient rather than carving overfit pockets.
-     - *Sane tail extrapolation*: for $d_s = 60\text{–}150$, $\mu_I(d_s)$ stays cleanly above $\mu_C(d_s)$—no bending back to `d_n = 0` at `d_s ≈ 85`.
-     - *Defensible partial pooling across serotypes*: once serotype-specific gatekeepers $\mathcal{G}_s$ are separated, background selection/drift parameters ($n_{\text{eq}}, \kappa_C, \omega_{\text{neut}}, \omega_I$, dispersion) should vary little across PV1/PV2/PV3, allowing strong partial pooling that rescues PV3's small sample size (`4 cVDPV` / `6 iVDPV` clusters) while keeping PV3 uncertainty visibly honest.
+1. **Unified saturating background non-gatekeeper trajectory $P(d_n^{\text{bg}} \mid d_s, k, s)$ (LOCKED PRIMARY FORM)**:
+   Both regimes $k \in \{C, I\}$ share the **same functional form**—directly implied by the `vead044` immigration–purging ODE combined with finite permissive-site saturation inside VP1—differing only in their fitted saturation ceilings $M_k = \omega_0 / \kappa_k$ (parameterized via nonnegative purging/saturation rates $\kappa_I \ge 0$ and $\kappa_C = \kappa_I + \Delta\kappa$ with $\Delta\kappa > 0$):
+   $$\mu_{k, s}(t_s) = E \cdot \left[\underbrace{\alpha_s\!\left(1 - e^{-t_s / \tau_{\text{rev}}}\right)}_{\text{shared rapid residual reversion}} \;+\; \underbrace{\frac{\omega_0}{\kappa_k}\!\left(1 - e^{-\kappa_k t_s}\right)}_{\text{unified saturating ODE, } M_k = \omega_0/\kappa_k}\right]$$
+   using the smooth analytic limit $\frac{1 - e^{-\kappa t_s}}{\kappa} \to t_s$ as $\kappa_I \to 0$ (and evaluating an optional tiny shared neutral drift $+\,\omega_{\text{neut}}\, t_s$ as a nested check).
+   - **Why a single unified saturating form is locked over a linear-only slope**:
+     - *Empirical VP1 flattening in `cVDPV` vs. near-linear `iVDPV`*: Empirical PV2 `cVDPV` `d_n_bg` flattens around `3–4` codons for `d_s = 40–65` (reflecting both inter-host deleterious-load purging and saturation of VP1's small pool of transmission-permissive sites $M_C$), whereas chronic `iVDPV` shedders access a much larger tolerated/gut-selected site pool ($M_I \gg M_C$) and reach `d_n_bg = 20–28` at `d_s = 80–107`.
+     - *Linear `iVDPV` is a smooth nested boundary*: We do not hardcode different math families for `C` and `I`. If the `iVDPV` data show negligible saturation over `d_s = 0–110`, $\kappa_I$ smoothly approaches $0$ ($M_I \to \infty$, linear slope $\omega_0 t_s$) without numerical blow-up; if `iVDPV` eventually bends, $\kappa_I > 0$ captures it cleanly.
+     - *Exact origin symmetry*: as $t_s \to 0$, both regimes share identical initial slope $\alpha_s / \tau_{\text{rev}} + \omega_0$, so $\mu_{C,s}/\mu_{I,s} \to 1 \implies \text{LLR} \to 0$ (honest early indeterminacy rather than overfit pockets).
+     - *Strict ordering and sane tail extrapolation*: $\Delta\kappa > 0 \implies \kappa_C > \kappa_I \implies M_C < M_I \implies \mu_{C,s}(t_s) < \mu_{I,s}(t_s)$ strictly for all $t_s > 0$. Trajectories never cross, and silent high-$d_s$ circulation vs. chronic high-$d_s$ shedding remain cleanly separated out past `d_s = 120`.
+     - *Additive serotype early burst (partial pooling for PV3)*: Serotype differences enter solely through the additive rapid reversion burst $\alpha_s(1 - e^{-t_s/\tau_{\text{rev}}})$ (shrunk across PV1/PV2/PV3), while $\omega_0, \kappa_C, \kappa_I, \theta$ are shared across serotypes—rescuing PV3's tiny sample size (`4 cVDPV` / `6 iVDPV` clusters) without distorting PV3's high-$d_s$ asymptotes.
+     - *Negative Binomial count likelihood with shared dispersion $\theta$*: Marginalizing a $\text{Gamma}(\theta, \theta)$ multiplicative between-lineage rate random effect yields exact Negative Binomial predictive counts ($\text{Var} = \mu + \mu^2/\theta$, quadratic tail variance $\propto \mu^2$ preventing high-$d_s$ overconfidence). Sharing $\theta_C = \theta_I = \theta$ cancels all `lgamma` terms identically, guaranteeing strict monotonicity in $d_n^{\text{bg}}$, zero lower-tail artifact at $d_n^{\text{bg}} = 0$, and a closed-form GAMMALN-free 1-line Excel `LAMBDA`.
 
 2. **Gatekeeper factor $P(d_n^{\text{gk}} \mid d_s, \text{class}, s)$** *(optional second factor; see Open Question 2)*:
    - Compare excluding $d_n^{\text{gk}}$ (scoring strictly on $d_n^{\text{bg}} \mid d_s$) vs. adding an explicit gatekeeper likelihood term $P(d_n^{\text{gk}} \mid d_s, \text{class}, s)$ if gatekeeper completion improves held-out episode scoring (especially for early PV3).
@@ -173,32 +172,25 @@ Validation infrastructure is built **before** selecting the final model specific
    - **Baseline (historical)**: Legacy UBRE-penalized GAMs (`pooled`, `factor`, `independent`). (`mod5` retired.)
    - **Nonparametric reference**: Strongly regularized REML hierarchical GAM (`k = 4–5`, shared smooth + penalized serotype departures `bs = "sz"`/`"fs"`, weights scaled to $N_{\text{clusters}}$) as a ceiling check to verify no major smooth curvature is missed.
    - **Low-dimensional discriminative reference**: Cluster-weighted ridge/GLM on raw `(d_n, log1p(d_s), serotype)` (including shrunk serotype-specific slopes) and on gatekeeper-split `(d_n_bg, d_n_gk, log1p(d_s), serotype)`.
-   - **Primary candidate family**: Hierarchical generative mechanistic trajectory models on raw integer counts + `assessable_codons` offset (`d_n_bg | d_s`, with and without `d_n_gk` factor, comparing count/dispersion families, random slopes, and serotype partial-pooling levels).
+   - **Primary candidate family**: Locked unified saturating `vead044` Negative Binomial trajectory model (`gen_vead044_nb_unified`) on raw integer counts `bg_nonsynonymous_codons` + exact exposure $E$, benchmarked head-to-head against its nested variants (`+ omega_neut * t_s` drift, linear-slope `gen_vead044_nb_linear`, class-specific dispersion, `+ d_n_gk` factor, joint-`d_s` ablation) and the `lme4::glmer` Poisson-lognormal mixed-effects model (15-point Gauss–Hermite marginalization).
 
 ---
 
-## 5. Open Questions to Resolve Before Implementation
+## 5. Locked Decisions & Remaining Data-Dependent Checks
 
-1. **Canonical VP1 gatekeeper site lists ($\mathcal{G}_{\text{PV1}}, \mathcal{G}_{\text{PV2}}, \mathcal{G}_{\text{PV3}}$) and `nOPV2` (`cVDPV-n`)**:
-   - Which exact literature-anchored VP1 codon positions define $\mathcal{G}_s$ for PV1, PV2, and PV3 (strict primary attenuating sites only vs. primary + established rapid suppressors/secondary sites from Kew 2005 / Stern 2017 / Famulare 2015 / Minor / Bouchard / Georgescu)?
-   - Confirm whether `cVDPV-n` shares $\mathcal{G}_{\text{PV2}}$ directly (`VP1-143` remains unstabilized in nOPV2) and verify via the standalone `cVDPV-n` transportability check.
-2. **Role of $d_n^{\text{gk}}$ in the score**:
-   - Exclude $d_n^{\text{gk}}$ (pure $P(d_n^{\text{bg}} \mid d_s, \text{class}, s)$) vs. include an explicit second generative factor $P(d_n^{\text{gk}} \mid d_s, \text{class}, s)$—test head-to-head under LOCO-CV, especially on individual held-out PV3 episodes.
-3. **Count likelihood family & lower-tail behavior for $d_n^{\text{bg}} \mid d_s$**:
-   - Compare Poisson-lognormal (naturally unifies count likelihood + lineage random intercepts/slopes!), Negative Binomial with marginalized slope variance, and variance-stabilized Gaussian on $\sqrt{d_n^{\text{bg}} + c}$.
-   - Verify lower-tail behavior at `d_n_bg = 0–1` when $\text{Var}(I) > \text{Var}(C)$ (ensure rare zero/low-`d_n_bg` cVDPVs are not spuriously penalized as "too clean").
-4. **Functional form, partial pooling, & fitting engine**:
-   - Compare the full `vead044` saturating + linear mean $n_{\text{eq}}(1 - e^{-\kappa t_s}) + \omega_{\text{neut}} t_s$ against nested limits ($\kappa_I = 0$ linear iVDPV; shared vs. partially pooled $n_{\text{eq}}, \kappa_C, \omega_{\text{neut}}, \omega_I$ across PV1/PV2/PV3).
-   - Decide fitting engine for the hierarchical nonlinear/count trajectory model (`lme4`/Laplace, `mgcv`/REML, custom TMB/optim + cluster bootstrap, or `brms`/Stan if installing a Bayesian backend is acceptable for clean posterior uncertainty bands and PV3 partial pooling).
-5. **Small-$d_s$ clock buffer & `Sabin-like` boundary behavior**:
-   - Choose between a fixed Laplace offset $t_s = d_s + c$ vs. explicit Gamma-Poisson marginalization over latent time $t \mid d_s$, and verify neutral behavior on `Sabin-like` / `nOPV-L` projections.
-6. **In-frame codon deletions (`indel_codons`)**:
-   - Keep folded into $d_n^{\text{bg}}$ (`+1` per deleted codon, `n = 8` training isolates: 4 PV2 cVDPV, 4 PV2 iVDPV) vs. track separately as a diagnostic.
-7. **Published GPEI reference prior table**:
-   - Compile the specific published GPEI baseline counts (e.g., post-Switch cVDPV2 emergences vs. reported iVDPV2 detections; PV1/PV3 context) to ship alongside the neutral `0.50` default.
-8. **GPEI transformed-coordinate visualization**:
-   - Finalize the exact secondary GPEI-facing presentation: `d_n` (or $d_n^{\text{bg}}$) vs. total divergence $D_{\text{tot}} = d_n + d_s$ (or `nt_diff`), plus constant-$D_{\text{tot}}$ reference diagonals on the $(d_s, d_n)$ contour surface.
-9. **Downstream Excel packaging & v2 artifact schema**:
-   - Once the primary generative model is selected, decide whether the Excel `LAMBDA` workbook takes an aligned VP1 sequence (with fixed site-mask table for $\mathcal{G}_s$) vs. `(serotype, d_n_bg, d_n_gk, d_s)` vs. a simplified `(serotype, d_n, d_s)` reduction, plus the clean v2 `classifier_artifacts.rds` schema and updated [test_classifier.R](file:///Users/famulare/git/famulare/iVDPV-vs-cVDPV/tests/test_classifier.R) (including automated R-vs-Excel parity and physics/extrapolation assertions).
-10. **Sequencing with `enterovirus-genbank-curated#9`**:
-    - Wait for curated emergence/patient groups in `enterovirus-genbank-curated` before locking the final model fit, or prototype the generative model + LOCO-CV harness in parallel on provisional clusters and refresh once the curated release lands?
+### Locked design decisions (implemented in `utils/R/` & `tests/test_v2_modeling.R`)
+1. **Primary model functional form**: Unified saturating `vead044` Negative Binomial trajectory model with fitted saturation ceilings $M_k = \omega_0 / \kappa_k$ ($\kappa_I \ge 0$, $\kappa_C = \kappa_I + \Delta\kappa$, $\Delta\kappa > 0$), additive serotype early-reversion burst $\alpha_s(1 - e^{-t_s/\tau_{\text{rev}}})$, shared dispersion $\theta$, and clock buffer $t_s = d_s + 0.5$.
+2. **Literature-anchored VP1 gatekeeper catalog**: Verified codon-for-codon against `AY184219`/`AY184220`/`AY184221` in [vp1_gatekeeper_sites.csv](file:///Users/famulare/git/famulare/iVDPV-vs-cVDPV/data/reference/vp1_gatekeeper_sites.csv) (`primary` default; `expanded` and `none` retained for ablation). `cVDPV-n` shares `PV2`'s `VP1-143` gatekeeper and is verified via the standalone transportability check.
+3. **Strict $d_s$-conditional readout & explicit prior/cost separation**: Report $\text{LLR}$ / balanced $p_{0.5}$ strictly conditional on $d_s$, with `d_s` context, support/indeterminacy flags (including PV3 limited-support annotation), and user-adjustable prior $\pi_0$ and cost ratio $R$ kept outside the fitted model.
+4. **Pipeline hygiene**: Retire `mod5` (`years`), fold in-frame codon deletions into `bg_nonsynonymous_codons`, replace hardcoded `abs(d_n - 3)` with `relative_fitness_proxy_vead044` (excess `d_n_bg` above fitted $\mu_{C,s}(t_s)$ under `vead044`'s $s_{\text{inf,del}} = -0.05$), and ship both the $(d_s, d_n^{\text{bg}})$ contour surface (with constant-$D_{\text{tot}}$ diagonals) and the transformed $(D_{\text{tot}}, d_n^{\text{bg}}/D_{\text{tot}})$ GPEI view.
+5. **Closed-form Excel `LAMBDA` packaging**: GAMMALN-free self-contained Excel 365 `LAMBDA` formulas (`=CVDPV_PROB(...)` and `=CVDPV_LLR(...)`) backed by automated `< 1e-10` R-vs-Excel numerical parity tests.
+
+### Remaining data-dependent checks (to resolve once `enterovirus-genbank-curated#9` ships curated lineage groups)
+1. **Final model confirmation on curated emergence/patient groups**:
+   - Re-run `analyses/v2-prototype/run_v2_benchmark.R --group-col <curated_col>` after refreshing `data/curated/` via `scripts/extract_curated_data.py`.
+   - Confirm whether the locked unified saturating NB model (`omega_neut = 0`) beats or ties the `+ omega_neut * t_s` drift extension, linear-slope NB, class-specific dispersion, `+ d_n_gk` factor, and `glmer` on curated LOCO-CV, chronological holdout, `cVDPV-n` transportability, and OOD environmental `VDPV`s.
+   - Verify whether upstream data-hygiene audits (`OR778157`–`59`, `GU390705`–`06`, `PQ467716`/`PQ467718`) change any PV1/PV2/PV3 group summaries.
+2. **Published GPEI reference prior table**:
+   - Compile verified published GPEI baseline counts (e.g., post-Switch cVDPV2 emergences vs. reported iVDPV2 detections; PV1/PV3 context) to populate `default_gpei_prior_scenarios()` alongside the neutral `0.50` default.
+3. **Production promotion**:
+   - Promote the certified v2 model, GPEI plots, v2 `classifier_artifacts.rds` schema, updated `README.md`, updated [test_classifier.R](file:///Users/famulare/git/famulare/iVDPV-vs-cVDPV/tests/test_classifier.R), and final Excel workbook/formula instructions into `analyses/genbank-classifier/`.

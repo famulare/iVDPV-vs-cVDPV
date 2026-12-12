@@ -97,75 +97,106 @@ for (vt in c("PV1", "PV2", "PV3")) {
   stopifnot(abs(sum(w_bal[idx_c]) - sum(w_bal[idx_i])) < 1e-9)
 }
 
-# --- 4. Generative vead044 NB model physics, extrapolation & Excel parity -------
-fit_nb <- fit_vead044_nb(tr_dedup, shared_dispersion = TRUE, allow_serotype_offsets = TRUE)
-stopifnot(fit_nb$convergence == 0L)
+# --- 4. Smooth saturation kernel .phi_sat() limit & continuity invariants -----
+stopifnot(
+  abs(.phi_sat(0, 25) - 25) < 1e-12,
+  abs(.phi_sat(1e-12, 50) - 50 * (1 - 0.5 * 50 * 1e-12)) < 1e-12,
+  abs(.phi_sat(1e-12, 50) - 50) < 2e-9,
+  # Continuity across Taylor cutoff z = 1e-4 at t_s = 100
+  abs(.phi_sat(0.9999e-6, 100) - .phi_sat(1.0001e-6, 100)) < 1e-6,
+  # Strict agreement with analytic (1 - exp(-k*t))/k in interior
+  abs(.phi_sat(0.05, 40) - (1 - exp(-2)) / 0.05) < 1e-12
+)
 
-# Physics guardrail 1: strict monotonicity in bg_nonsynonymous_codons for d_s > 0
-for (vt in c("PV1", "PV2", "PV3")) {
-  mono_df <- tibble(
-    virus_type = factor(vt, levels = c("PV1", "PV2", "PV3")),
-    d_s = 25,
-    bg_nonsynonymous_codons = 0:25,
-    bg_exposure = 1.0,
-    gk_assessable_codons = 0L,
-    gk_nonsynonymous_codons = 0L
+# --- 5. Generative vead044 NB models (locked unified saturating & linear) -----
+fit_uni <- fit_vead044_nb(
+  tr_dedup, trajectory_form = "unified_saturating",
+  shared_dispersion = TRUE, allow_serotype_offsets = TRUE
+)
+fit_lin <- fit_vead044_nb(
+  tr_dedup, trajectory_form = "linear",
+  shared_dispersion = TRUE, allow_serotype_offsets = TRUE
+)
+stopifnot(
+  fit_uni$convergence == 0L,
+  fit_lin$convergence == 0L,
+  fit_uni$params$kappa_c > fit_uni$params$kappa_i,
+  fit_uni$params$m_c < fit_uni$params$m_i
+)
+
+for (fit_nb in list(fit_uni, fit_lin)) {
+  # Physics guardrail 1: strict monotonicity in bg_nonsynonymous_codons for d_s > 0
+  for (vt in c("PV1", "PV2", "PV3")) {
+    mono_df <- tibble(
+      virus_type = factor(vt, levels = c("PV1", "PV2", "PV3")),
+      d_s = 25,
+      bg_nonsynonymous_codons = 0:25,
+      bg_exposure = 1.0,
+      gk_assessable_codons = 0L,
+      gk_nonsynonymous_codons = 0L
+    )
+    pr_m <- predict_vead044_nb(fit_nb, mono_df)
+    stopifnot(all(diff(pr_m$llr) < 0))
+    # Zero lower-tail artifact at y = 0, d_s = 25 (must clearly favor cVDPV!)
+    stopifnot(pr_m$p_balanced[[1L]] > 0.70)
+  }
+
+  # Physics guardrail 2: origin neutrality, silent circulation at d_s=85, chronic iVDPV at d_s=80
+  extrap <- audit_extrapolation_grid(
+    list(gen_vead044_nb = fit_nb),
+    list(gen_vead044_nb = list(predict = predict_vead044_nb)),
+    gatekeeper_tier = "primary"
   )
-  pr_m <- predict_vead044_nb(fit_nb, mono_df)
-  stopifnot(all(diff(pr_m$llr) < 0))
-  # Zero lower-tail artifact at y = 0, d_s = 25 (must clearly favor cVDPV!)
-  stopifnot(pr_m$p_balanced[[1L]] > 0.70)
+  orig_p <- extrap |> filter(scenario == "origin_sabin") |> pull(p_balanced)
+  silent_p <- extrap |> filter(scenario == "silent_circ_ds85_low_bg") |> pull(p_balanced)
+  chronic_p <- extrap |> filter(scenario == "chronic_ivdpv_ds80") |> pull(p_balanced)
+  stopifnot(
+    all(abs(orig_p - 0.50) < 0.05),
+    all(silent_p > 0.85),
+    all(chronic_p < 0.10)
+  )
+
+  # R-vs-Excel bit-exact numerical parity across complete, partial, ambiguous & prior cases
+  excel_spec <- generate_vead044_excel_lambda(fit_nb, gatekeeper_tier = "primary")
+  parity_cases <- tibble(
+    virus_type = factor(c("PV1", "PV2", "PV3", "PV1", "PV2", "PV3"), levels = c("PV1", "PV2", "PV3")),
+    bg_nonsynonymous_codons = c(0L, 2L, 4L, 12L, 18L, 22L),
+    d_s = c(0, 15, 8, 55, 85, 90),
+    bg_exposure = c(1.0, 0.96, 0.98, 1.0, 0.95, 0.99),
+    gk_assessable_codons = c(4L, 1L, 2L, 4L, 1L, 2L),
+    gk_nonsynonymous_codons = c(0L, 1L, 2L, 4L, 1L, 2L)
+  )
+  r_pred <- predict_vead044_nb(fit_nb, parity_cases)
+  xl_pred <- score_from_exported_params(
+    excel_spec$parameter_table,
+    serotype = parity_cases$virus_type,
+    bg_nonsyn = parity_cases$bg_nonsynonymous_codons,
+    d_s = parity_cases$d_s,
+    bg_exposure = parity_cases$bg_exposure,
+    prior_c = 0.25
+  )
+  triage_r <- compose_triage_score(r_pred$llr, prior_c = 0.25, cost_ratio_c_over_i = 10)
+  stopifnot(
+    max(abs(r_pred$llr - xl_pred$llr)) < 1e-10,
+    max(abs(r_pred$p_balanced - xl_pred$p_balanced)) < 1e-10,
+    max(abs(triage_r$posterior_c - xl_pred$posterior_c)) < 1e-10,
+    nzchar(excel_spec$excel_lambda_posterior),
+    grepl("LAMBDA\\(", excel_spec$excel_lambda_posterior)
+  )
 }
 
-# Physics guardrail 2: origin neutrality, silent circulation at d_s=85, chronic iVDPV at d_s=80
-extrap <- audit_extrapolation_grid(
-  list(gen_vead044_nb_shared = fit_nb),
-  list(gen_vead044_nb_shared = list(predict = predict_vead044_nb)),
-  gatekeeper_tier = "primary"
-)
-orig_p <- extrap |> filter(scenario == "origin_sabin") |> pull(p_balanced)
-silent_p <- extrap |> filter(scenario == "silent_circ_ds85_low_bg") |> pull(p_balanced)
-chronic_p <- extrap |> filter(scenario == "chronic_ivdpv_ds80") |> pull(p_balanced)
-stopifnot(
-  all(abs(orig_p - 0.50) < 0.05),
-  all(silent_p > 0.85),
-  all(chronic_p < 0.10)
-)
+# Verify exact kappa_i = 0 linear boundary inside score_from_exported_params()
+pt_zero_ki <- export_vead044_parameter_table(fit_uni, gatekeeper_tier = "primary") |>
+  mutate(kappa_i = 0.0)
+xl_zero <- score_from_exported_params(pt_zero_ki, "PV2", bg_nonsyn = 10, d_s = 50)
+stopifnot(is.finite(xl_zero$llr), xl_zero$mu_i > xl_zero$mu_c)
 
-# R-vs-Excel bit-exact numerical parity across complete, partial, ambiguous & prior cases
-excel_spec <- generate_vead044_excel_lambda(fit_nb, gatekeeper_tier = "primary")
-parity_cases <- tibble(
-  virus_type = factor(c("PV1", "PV2", "PV3", "PV1", "PV2", "PV3"), levels = c("PV1", "PV2", "PV3")),
-  bg_nonsynonymous_codons = c(0L, 2L, 4L, 12L, 18L, 22L),
-  d_s = c(0, 15, 8, 55, 85, 90),
-  bg_exposure = c(1.0, 0.96, 0.98, 1.0, 0.95, 0.99),
-  gk_assessable_codons = c(4L, 1L, 2L, 4L, 1L, 2L),
-  gk_nonsynonymous_codons = c(0L, 1L, 2L, 4L, 1L, 2L)
-)
-r_pred <- predict_vead044_nb(fit_nb, parity_cases)
-xl_pred <- score_from_exported_params(
-  excel_spec$parameter_table,
-  serotype = parity_cases$virus_type,
-  bg_nonsyn = parity_cases$bg_nonsynonymous_codons,
-  d_s = parity_cases$d_s,
-  bg_exposure = parity_cases$bg_exposure,
-  prior_c = 0.25
-)
-triage_r <- compose_triage_score(r_pred$llr, prior_c = 0.25, cost_ratio_c_over_i = 10)
-stopifnot(
-  max(abs(r_pred$llr - xl_pred$llr)) < 1e-10,
-  max(abs(r_pred$p_balanced - xl_pred$p_balanced)) < 1e-10,
-  max(abs(triage_r$posterior_c - xl_pred$posterior_c)) < 1e-10,
-  nzchar(excel_spec$excel_lambda_posterior),
-  grepl("LAMBDA\\(", excel_spec$excel_lambda_posterior)
-)
-
-# Updated vead044 relative-fitness mechanistic proxy check
-rf_v2 <- compute_vead044_relative_fitness(tr_dedup, fit_nb)
+# Updated vead044 relative-fitness mechanistic proxy check (on locked unified model)
+rf_v2 <- compute_vead044_relative_fitness(tr_dedup, fit_uni)
 stopifnot(
   all(rf_v2$relative_fitness_proxy_vead044 > 0 & rf_v2$relative_fitness_proxy_vead044 <= 1.0 + 1e-12),
   mean(rf_v2$relative_fitness_proxy_vead044[tr_dedup$y == 1L]) >
     mean(rf_v2$relative_fitness_proxy_vead044[tr_dedup$y == 0L])
 )
 
-cat("All v2 gatekeeper, validation, generative-physics, and Excel-parity tests PASSED.\n")
+cat("All v2 gatekeeper, validation, unified-saturating physics, and Excel-parity tests PASSED.\n")

@@ -73,12 +73,16 @@ compute_vead044_relative_fitness <- function(df, vead044_fit,
                                              vp1_to_genome_scale = 2200 / 900) {
   p <- vead044_fit$params
   vt <- as.character(df$virus_type)
-  n_eq_s <- unname(p$alpha[vt])
-  excess_bg <- pmax(as.numeric(df$d_n_bg) - n_eq_s, 0)
+  # Measure excess non-gatekeeper deleterious load above the fitted cVDPV
+  # expected baseline mu_C(d_s, serotype) at unit exposure. Works seamlessly for
+  # both the locked unified saturating form and the nested linear form.
+  means <- .vead044_means(p, df$d_s, vt, rep(1.0, nrow(df)), ds_buffer = vead044_fit$ds_buffer)
+  mu_c_expected <- means$mu_c
+  excess_bg <- pmax(as.numeric(df$d_n_bg) - mu_c_expected, 0)
   base <- 1 + s_inf_del
   raw_proxy <- base^(vp1_to_genome_scale * excess_bg)
   tibble(
-    n_eq_bg_serotype = n_eq_s,
+    mu_c_bg_expected = mu_c_expected,
     excess_dn_bg = excess_bg,
     relative_fitness_proxy_vead044 = raw_proxy
   )
@@ -91,17 +95,38 @@ export_vead044_parameter_table <- function(fit_obj, gatekeeper_tier = "primary")
     stop("Closed-form GAMMALN-free Excel export requires shared_dispersion = TRUE.")
   }
   p <- fit_obj$params
-  tibble(
-    serotype = c("PV1", "PV2", "PV3"),
-    gatekeeper_tier = gatekeeper_tier,
-    alpha_serotype = unname(p$alpha[c("PV1", "PV2", "PV3")]),
-    tau = p$tau,
-    omega_c = p$omega_c,
-    omega_i = p$omega_i,
-    ivdpv_early_mult = p$ivdpv_early_mult,
-    theta = p$theta_c,
-    ds_buffer = fit_obj$ds_buffer
-  )
+  form <- p$trajectory_form %||% "linear"
+  if (identical(form, "unified_saturating")) {
+    tibble(
+      serotype = c("PV1", "PV2", "PV3"),
+      gatekeeper_tier = gatekeeper_tier,
+      trajectory_form = form,
+      alpha_serotype = unname(p$alpha[c("PV1", "PV2", "PV3")]),
+      tau_rev = p$tau,
+      omega_0 = p$omega_0,
+      kappa_c = p$kappa_c,
+      kappa_i = p$kappa_i,
+      m_c_ceiling = p$m_c,
+      m_i_ceiling = p$m_i,
+      omega_neut = p$omega_neut,
+      ivdpv_early_mult = p$ivdpv_early_mult,
+      theta = p$theta_c,
+      ds_buffer = fit_obj$ds_buffer
+    )
+  } else {
+    tibble(
+      serotype = c("PV1", "PV2", "PV3"),
+      gatekeeper_tier = gatekeeper_tier,
+      trajectory_form = form,
+      alpha_serotype = unname(p$alpha[c("PV1", "PV2", "PV3")]),
+      tau = p$tau,
+      omega_c = p$omega_c,
+      omega_i = p$omega_i,
+      ivdpv_early_mult = p$ivdpv_early_mult,
+      theta = p$theta_c,
+      ds_buffer = fit_obj$ds_buffer
+    )
+  }
 }
 
 score_from_exported_params <- function(param_tbl, serotype, bg_nonsyn, d_s,
@@ -109,20 +134,38 @@ score_from_exported_params <- function(param_tbl, serotype, bg_nonsyn, d_s,
   idx <- match(as.character(serotype), param_tbl$serotype)
   if (any(is.na(idx))) stop("Unknown serotype in score_from_exported_params()")
 
+  form <- if ("trajectory_form" %in% names(param_tbl)) param_tbl$trajectory_form[[1L]] else "linear"
   a_s <- param_tbl$alpha_serotype[idx]
-  tau <- param_tbl$tau[idx]
-  omega_c <- param_tbl$omega_c[idx]
-  omega_i <- param_tbl$omega_i[idx]
   i_mult <- param_tbl$ivdpv_early_mult[idx]
   theta <- param_tbl$theta[idx]
   ds_buf <- param_tbl$ds_buffer[idx]
 
   t_s <- pmax(as.numeric(d_s), 0) + ds_buf
   ef <- pmax(as.numeric(bg_exposure), 1e-4)
-  burst <- a_s * (1 - exp(-t_s / tau))
 
-  mu_c <- pmax(ef * (burst + omega_c * t_s), 1e-6)
-  mu_i <- pmax(ef * (i_mult * burst + omega_i * t_s), 1e-6)
+  if (identical(form, "unified_saturating")) {
+    tau <- param_tbl$tau_rev[idx]
+    w0 <- param_tbl$omega_0[idx]
+    kc <- param_tbl$kappa_c[idx]
+    ki <- param_tbl$kappa_i[idx]
+    wn <- param_tbl$omega_neut[idx]
+
+    burst <- a_s * (1 - exp(-t_s / tau))
+    zc <- kc * t_s
+    zi <- ki * t_s
+    phic <- ifelse(zc < 1e-4, t_s * (1 - 0.5 * zc + (zc^2) / 6), (1 - exp(-zc)) / pmax(kc, 1e-12))
+    phii <- ifelse(zi < 1e-4, t_s * (1 - 0.5 * zi + (zi^2) / 6), (1 - exp(-zi)) / pmax(ki, 1e-12))
+
+    mu_c <- pmax(ef * (burst + w0 * phic + wn * t_s), 1e-6)
+    mu_i <- pmax(ef * (i_mult * burst + w0 * phii + wn * t_s), 1e-6)
+  } else {
+    tau <- param_tbl$tau[idx]
+    omega_c <- param_tbl$omega_c[idx]
+    omega_i <- param_tbl$omega_i[idx]
+    burst <- a_s * (1 - exp(-t_s / tau))
+    mu_c <- pmax(ef * (burst + omega_c * t_s), 1e-6)
+    mu_i <- pmax(ef * (i_mult * burst + omega_i * t_s), 1e-6)
+  }
 
   y <- as.numeric(bg_nonsyn)
   llr <- y * log((mu_c * (theta + mu_i)) / (mu_i * (theta + mu_c))) +
@@ -141,30 +184,58 @@ score_from_exported_params <- function(param_tbl, serotype, bg_nonsyn, d_s,
 
 generate_vead044_excel_lambda <- function(fit_obj, gatekeeper_tier = "primary") {
   pt <- export_vead044_parameter_table(fit_obj, gatekeeper_tier = gatekeeper_tier)
+  form <- pt$trajectory_form[[1L]]
   fmt <- function(x) sprintf("%.10g", x)
 
   # Self-contained Excel LAMBDA (Excel 365 / 2021+, zero VBA/macros):
   #   =CVDPV_PROB(serotype, bg_nonsyn, d_s, [bg_exposure], [prior_c])
   # Returns posterior P(cVDPV | d_n_bg, d_s, prior_c) (default prior_c = 0.5 -> balanced cVDPVness),
   # or explicit "QC_FAIL" if bg_exposure < 0.90.
-  core_let <- paste0(
-    "exp_use, IF(ISOMITTED(bg_exposure), 1, bg_exposure), ",
-    "a_s, SWITCH(UPPER(serotype), \"PV1\", ", fmt(pt$alpha_serotype[[1L]]),
-    ", \"PV2\", ", fmt(pt$alpha_serotype[[2L]]),
-    ", \"PV3\", ", fmt(pt$alpha_serotype[[3L]]), ", NA()), ",
-    "tau, ", fmt(pt$tau[[1L]]), ", ",
-    "w_c, ", fmt(pt$omega_c[[1L]]), ", ",
-    "w_i, ", fmt(pt$omega_i[[1L]]), ", ",
-    "im, ", fmt(pt$ivdpv_early_mult[[1L]]), ", ",
-    "th, ", fmt(pt$theta[[1L]]), ", ",
-    "t_s, MAX(d_s, 0) + ", fmt(pt$ds_buffer[[1L]]), ", ",
-    "ef, MAX(exp_use, 0.0001), ",
-    "burst, a_s * (1 - EXP(-t_s / tau)), ",
-    "mu_c, MAX(ef * (burst + w_c * t_s), 0.000001), ",
-    "mu_i, MAX(ef * (im * burst + w_i * t_s), 0.000001), ",
-    "llr_raw, bg_nonsyn * LN((mu_c * (th + mu_i)) / (mu_i * (th + mu_c))) + th * LN((th + mu_i) / (th + mu_c)), ",
-    "llr, MIN(MAX(llr_raw, -25), 25), "
-  )
+  if (identical(form, "unified_saturating")) {
+    core_let <- paste0(
+      "exp_use, IF(ISOMITTED(bg_exposure), 1, bg_exposure), ",
+      "a_s, SWITCH(UPPER(serotype), \"PV1\", ", fmt(pt$alpha_serotype[[1L]]),
+      ", \"PV2\", ", fmt(pt$alpha_serotype[[2L]]),
+      ", \"PV3\", ", fmt(pt$alpha_serotype[[3L]]), ", NA()), ",
+      "tau, ", fmt(pt$tau_rev[[1L]]), ", ",
+      "w0, ", fmt(pt$omega_0[[1L]]), ", ",
+      "kc, ", fmt(pt$kappa_c[[1L]]), ", ",
+      "ki, ", fmt(pt$kappa_i[[1L]]), ", ",
+      "wn, ", fmt(pt$omega_neut[[1L]]), ", ",
+      "im, ", fmt(pt$ivdpv_early_mult[[1L]]), ", ",
+      "th, ", fmt(pt$theta[[1L]]), ", ",
+      "t_s, MAX(d_s, 0) + ", fmt(pt$ds_buffer[[1L]]), ", ",
+      "ef, MAX(exp_use, 0.0001), ",
+      "burst, a_s * (1 - EXP(-t_s / tau)), ",
+      "zc, kc * t_s, ",
+      "zi, ki * t_s, ",
+      "phic, IF(zc < 0.0001, t_s * (1 - 0.5 * zc + zc * zc / 6), (1 - EXP(-zc)) / MAX(kc, 0.000000000001)), ",
+      "phii, IF(zi < 0.0001, t_s * (1 - 0.5 * zi + zi * zi / 6), (1 - EXP(-zi)) / MAX(ki, 0.000000000001)), ",
+      "mu_c, MAX(ef * (burst + w0 * phic + wn * t_s), 0.000001), ",
+      "mu_i, MAX(ef * (im * burst + w0 * phii + wn * t_s), 0.000001), ",
+      "llr_raw, bg_nonsyn * LN((mu_c * (th + mu_i)) / (mu_i * (th + mu_c))) + th * LN((th + mu_i) / (th + mu_c)), ",
+      "llr, MIN(MAX(llr_raw, -25), 25), "
+    )
+  } else {
+    core_let <- paste0(
+      "exp_use, IF(ISOMITTED(bg_exposure), 1, bg_exposure), ",
+      "a_s, SWITCH(UPPER(serotype), \"PV1\", ", fmt(pt$alpha_serotype[[1L]]),
+      ", \"PV2\", ", fmt(pt$alpha_serotype[[2L]]),
+      ", \"PV3\", ", fmt(pt$alpha_serotype[[3L]]), ", NA()), ",
+      "tau, ", fmt(pt$tau[[1L]]), ", ",
+      "w_c, ", fmt(pt$omega_c[[1L]]), ", ",
+      "w_i, ", fmt(pt$omega_i[[1L]]), ", ",
+      "im, ", fmt(pt$ivdpv_early_mult[[1L]]), ", ",
+      "th, ", fmt(pt$theta[[1L]]), ", ",
+      "t_s, MAX(d_s, 0) + ", fmt(pt$ds_buffer[[1L]]), ", ",
+      "ef, MAX(exp_use, 0.0001), ",
+      "burst, a_s * (1 - EXP(-t_s / tau)), ",
+      "mu_c, MAX(ef * (burst + w_c * t_s), 0.000001), ",
+      "mu_i, MAX(ef * (im * burst + w_i * t_s), 0.000001), ",
+      "llr_raw, bg_nonsyn * LN((mu_c * (th + mu_i)) / (mu_i * (th + mu_c))) + th * LN((th + mu_i) / (th + mu_c)), ",
+      "llr, MIN(MAX(llr_raw, -25), 25), "
+    )
+  }
 
   lambda_p <- paste0(
     "=LAMBDA(serotype, bg_nonsyn, d_s, [bg_exposure], [prior_c], LET(",
@@ -219,6 +290,19 @@ plot_vead044_trajectories <- function(training_df, vead044_fit, out_path = NULL)
 
   cls_cols <- c(iVDPV = "#00a1e4", cVDPV = "#dc0073")
 
+  sub_txt <- if (identical(p$trajectory_form, "unified_saturating")) {
+    mi_lbl <- if (p$m_i > 200) ">200 (linear limit)" else sprintf("%.1f", p$m_i)
+    sprintf(
+      "Unified saturating ODE: omega_0 = %.3f, M_C = %.1f (kappa_C = %.4f), M_I = %s (kappa_I = %.5f), theta = %.1f",
+      p$omega_0, p$m_c, p$kappa_c, mi_lbl, p$kappa_i, p$theta_c
+    )
+  } else {
+    sprintf(
+      "Linear slope comparison: omega_C = %.3f, omega_I = %.3f, tau = %.2f, theta = %.1f",
+      p$omega_c, p$omega_i, p$tau, p$theta_c
+    )
+  }
+
   plt <- ggplot() +
     geom_ribbon(
       data = traj_df,
@@ -241,13 +325,14 @@ plot_vead044_trajectories <- function(training_df, vead044_fit, out_path = NULL)
     coord_cartesian(xlim = c(0, 110), ylim = c(0, 30)) +
     labs(
       x = "synonymous VP1 codon differences (d_s)",
-      y = "non-gatekeeper nonsynonymous differences (d_n_bg)",
-      title = "Generative vead044 trajectories (immigration-purging vs. intrahost drift)"
+      y = "non-gatekeeper nonsynonymous (d_n_bg)",
+      title = "Generative vead044 trajectories (unified saturating ODE: cVDPV purging vs. iVDPV drift)",
+      subtitle = sub_txt
     ) +
     theme_bw()
 
   if (!is.null(out_path)) {
-    ggsave(out_path, plt, width = 12.5, height = 4.0, units = "in")
+    ggsave(out_path, plt, width = 12.5, height = 4.3, units = "in")
   }
   plt
 }
