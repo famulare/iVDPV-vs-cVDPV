@@ -684,3 +684,196 @@ sequence_stats <- function(sequence, label, sabin_vp1_nt, sabin_vp1_aa = NULL,
   ) |>
     bind_cols(div)
 }
+
+# --- Intertypic VP1 Capsid Recombinant QC Screen -----------------------------
+#
+# Routine OPV surveillance occasionally encounters natural intertypic capsid
+# recombinants — most notably Sabin-3 / Sabin-2 3'-VP1 crossovers between MSA
+# codons 256 and 300 (crossing N-Ag3a at codons 286-290) and rare S2/S3
+# crossovers (e.g. China 1997 penta-recombinant CHN1025). A single intertypic
+# crossover instantaneously injects 6-48 heterotypic nucleotides (and 4 N-Ag3a
+# amino-acid changes for S3/S2), inflating apparent d_s and d_n_nag and falsely
+# spoofing a cVDPV signal in evolutionarily Sabin-like isolates.
+#
+# Detection uses an exact O(L) Kadane maximum-gain contiguous subarray scan on
+# POLIO_unified MSA coordinates comparing each query sequence against the two
+# heterotypic Sabin references (AY184219 / AY184220 / AY184221).
+
+.kadane_max_subarray <- function(x) {
+  best_sum <- 0L
+  best_s <- 1L
+  best_e <- 0L
+  cur_sum <- 0L
+  cur_s <- 1L
+  for (k in seq_along(x)) {
+    v <- x[[k]]
+    if (cur_sum + v <= 0L) {
+      cur_sum <- 0L
+      cur_s <- k + 1L
+    } else {
+      cur_sum <- cur_sum + v
+      if (cur_sum > best_sum) {
+        best_sum <- cur_sum
+        best_s <- cur_s
+        best_e <- k
+      }
+    }
+  }
+  c(gain = best_sum, start = best_s, end = best_e)
+}
+
+.msa_codon_to_serotype_nt_idx <- function(msa_map, serotype) {
+  col_name <- paste0(tolower(serotype), "_codon")
+  msa_codons <- msa_map[[col_name]]
+  src_idx <- rep(NA_integer_, nrow(msa_map) * 3L)
+  for (i in seq_len(nrow(msa_map))) {
+    ck <- msa_codons[[i]]
+    if (!is.na(ck)) {
+      src_idx[(3L * i - 2L):(3L * i)] <- (3L * ck - 2L):(3L * ck)
+    }
+  }
+  src_idx
+}
+
+build_sabin_msa_reference_matrix <- function(msa_map = NULL,
+                                             project_dir = getwd(),
+                                             data_dir = file.path("data", "curated"),
+                                             reference_dir = file.path("data", "reference")) {
+  if (is.null(msa_map)) {
+    msa_map <- read_vp1_msa_codon_map(project_dir = project_dir, reference_dir = reference_dir)
+  }
+  n_nt <- nrow(msa_map) * 3L
+  sts <- c("PV1", "PV2", "PV3")
+  ref_mat <- matrix("-", nrow = length(sts), ncol = n_nt, dimnames = list(sts, NULL))
+  for (st in sts) {
+    ref <- read_sabin_vp1(st, project_dir = project_dir, data_dir = data_dir)
+    r_chr <- split_chars(ref$nt)
+    src_idx <- .msa_codon_to_serotype_nt_idx(msa_map, st)
+    ok <- !is.na(src_idx)
+    ref_mat[st, ok] <- r_chr[src_idx[ok]]
+  }
+  ref_mat
+}
+
+detect_vp1_intertypic_recombinant_table <- function(query_seqs,
+                                                    serotype,
+                                                    ref_msa = NULL,
+                                                    msa_map = NULL,
+                                                    project_dir = getwd(),
+                                                    data_dir = file.path("data", "curated"),
+                                                    reference_dir = file.path("data", "reference"),
+                                                    min_nt_gain = 6L,
+                                                    max_other_mm = 2L,
+                                                    max_other_frac = 0.25) {
+  serotype <- match.arg(serotype, c("PV1", "PV2", "PV3"))
+  ids <- names(query_seqs)
+  if (is.null(ids)) stop("query_seqs must be a named character vector")
+  if (length(ids) == 0L) {
+    return(tibble(
+      accession = character(),
+      vp1_is_intertypic_recombinant = logical(),
+      vp1_recomb_partner = character(),
+      vp1_recomb_msa_start_codon = integer(),
+      vp1_recomb_msa_end_codon = integer(),
+      vp1_recomb_nt_gain = integer(),
+      vp1_recomb_seg_own_mm = integer(),
+      vp1_recomb_seg_other_mm = integer(),
+      vp1_recomb_residual_nt = integer()
+    ))
+  }
+
+  if (is.null(msa_map)) {
+    msa_map <- read_vp1_msa_codon_map(project_dir = project_dir, reference_dir = reference_dir)
+  }
+  if (is.null(ref_msa)) {
+    ref_msa <- build_sabin_msa_reference_matrix(
+      msa_map = msa_map, project_dir = project_dir,
+      data_dir = data_dir, reference_dir = reference_dir
+    )
+  }
+
+  n_nt <- ncol(ref_msa)
+  src_idx <- .msa_codon_to_serotype_nt_idx(msa_map, serotype)
+  ok_msa <- which(!is.na(src_idx))
+  src_valid <- src_idx[ok_msa]
+  own_ref <- ref_msa[serotype, ]
+  other_types <- setdiff(c("PV1", "PV2", "PV3"), serotype)
+
+  # Precompute masks for each heterotypic Sabin parent
+  own_acgt <- own_ref %in% .UNAMBIGUOUS_BASES
+  oth_refs <- lapply(other_types, function(ot) ref_msa[ot, ])
+  oth_acgts <- lapply(oth_refs, function(r) r %in% .UNAMBIGUOUS_BASES)
+  names(oth_refs) <- other_types
+  names(oth_acgts) <- other_types
+
+  n_seq <- length(ids)
+  is_rec <- logical(n_seq)
+  partner <- rep(NA_character_, n_seq)
+  start_c <- rep(NA_integer_, n_seq)
+  end_c <- rep(NA_integer_, n_seq)
+  gain_v <- integer(n_seq)
+  own_mm_v <- integer(n_seq)
+  oth_mm_v <- integer(n_seq)
+  resid_v <- rep(NA_integer_, n_seq)
+
+  q_list <- strsplit(chartr("U.", "T-", toupper(unname(query_seqs))), "", fixed = TRUE)
+  s_buf <- rep("-", n_nt)
+
+  for (i in seq_len(n_seq)) {
+    s_buf[] <- "-"
+    s_buf[ok_msa] <- q_list[[i]][src_valid]
+    s_acgt <- s_buf %in% .UNAMBIGUOUS_BASES
+
+    best_gain <- 0L
+    best_s <- 1L
+    best_e <- 0L
+    best_ot <- NA_character_
+    best_own_mm <- 0L
+    best_oth_mm <- 0L
+    best_tot_own <- NA_integer_
+
+    for (ot in other_types) {
+      valid <- s_acgt & own_acgt & oth_acgts[[ot]]
+      diff_vec <- as.integer(valid & (s_buf != own_ref)) - as.integer(valid & (s_buf != oth_refs[[ot]]))
+      kres <- .kadane_max_subarray(diff_vec)
+      if (kres[["gain"]] > best_gain) {
+        best_gain <- as.integer(kres[["gain"]])
+        best_s <- as.integer(kres[["start"]])
+        best_e <- as.integer(kres[["end"]])
+        best_ot <- ot
+        idx <- best_s:best_e
+        best_own_mm <- as.integer(sum(valid[idx] & (s_buf[idx] != own_ref[idx])))
+        best_oth_mm <- as.integer(sum(valid[idx] & (s_buf[idx] != oth_refs[[ot]][idx])))
+        best_tot_own <- as.integer(sum(valid & (s_buf != own_ref)))
+      }
+    }
+
+    gain_v[[i]] <- best_gain
+    own_mm_v[[i]] <- best_own_mm
+    oth_mm_v[[i]] <- best_oth_mm
+    if (best_gain > 0L) {
+      partner[[i]] <- best_ot
+      start_c[[i]] <- as.integer((best_s + 2L) %/% 3L)
+      end_c[[i]] <- as.integer((best_e + 2L) %/% 3L)
+      resid_v[[i]] <- as.integer(best_tot_own - best_gain)
+      if (best_gain >= min_nt_gain &&
+          best_oth_mm <= max_other_mm &&
+          best_own_mm > 0L &&
+          (best_oth_mm / best_own_mm) <= max_other_frac) {
+        is_rec[[i]] <- TRUE
+      }
+    }
+  }
+
+  tibble(
+    accession = ids,
+    vp1_is_intertypic_recombinant = is_rec,
+    vp1_recomb_partner = if_else(is_rec, partner, NA_character_),
+    vp1_recomb_msa_start_codon = if_else(is_rec, start_c, NA_integer_),
+    vp1_recomb_msa_end_codon = if_else(is_rec, end_c, NA_integer_),
+    vp1_recomb_nt_gain = gain_v,
+    vp1_recomb_seg_own_mm = own_mm_v,
+    vp1_recomb_seg_other_mm = oth_mm_v,
+    vp1_recomb_residual_nt = resid_v
+  )
+}

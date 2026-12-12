@@ -161,31 +161,43 @@ score_reference_with_v2 <- function(meta_v2, primary_fit, prior_tbl) {
   )
 
   is_wild <- as.character(meta_v2$poliovirus_classification) == "wild"
+  is_recomb <- !is_wild & (if ("vp1_is_intertypic_recombinant" %in% names(meta_v2)) {
+    replace_na(as.logical(meta_v2$vp1_is_intertypic_recombinant), FALSE)
+  } else {
+    rep(FALSE, nrow(meta_v2))
+  })
+  is_oos <- is_wild | is_recomb
 
   out <- bind_cols(meta_v2, pred, rf) |>
     mutate(
-      # Wild polioviruses carry 60+ yr neutral saturation and epistatic drift away
-      # from Sabin references; mark explicitly out-of-scope for Sabin-anchored scoring.
-      llr = if_else(is_wild, NA_real_, llr),
-      llr_se = if_else(is_wild, NA_real_, llr_se),
-      llr_lo = if_else(is_wild, NA_real_, llr_lo),
-      llr_hi = if_else(is_wild, NA_real_, llr_hi),
-      p_balanced = if_else(is_wild, NA_real_, p_balanced),
-      p_lo = if_else(is_wild, NA_real_, p_lo),
-      p_hi = if_else(is_wild, NA_real_, p_hi),
+      # Wild polioviruses (60+ yr saturation/epistasis) and intra-VP1 intertypic
+      # capsid recombinants (e.g. S3/S2 3'-VP1 crossovers injecting 6-48 heterotypic
+      # nucleotides instantaneously) violate the Sabin-anchored molecular clock and
+      # are explicitly gated out of clock-based scoring.
+      llr = if_else(is_oos, NA_real_, llr),
+      llr_se = if_else(is_oos, NA_real_, llr_se),
+      llr_lo = if_else(is_oos, NA_real_, llr_lo),
+      llr_hi = if_else(is_oos, NA_real_, llr_hi),
+      p_balanced = if_else(is_oos, NA_real_, p_balanced),
+      p_lo = if_else(is_oos, NA_real_, p_lo),
+      p_hi = if_else(is_oos, NA_real_, p_hi),
       cVDPVness = p_balanced,
-      support_flag = if_else(is_wild, "out_of_scope_wild", support_flag),
-      prior_gpei_2016_2024 = if_else(is_wild, NA_real_, prior_serotype),
-      p_posterior_gpei_2016_2024 = if_else(is_wild, NA_real_, triage_gpei$posterior_c),
-      p_posterior_gpei_lo = if_else(is_wild, NA_real_, triage_gpei$posterior_lo),
-      p_posterior_gpei_hi = if_else(is_wild, NA_real_, triage_gpei$posterior_hi),
-      relative_fitness_proxy_vead044 = if_else(is_wild, NA_real_, relative_fitness_proxy_vead044)
+      support_flag = case_when(
+        is_wild ~ "out_of_scope_wild",
+        is_recomb ~ "qc_fail_vp1_capsid_recombinant",
+        TRUE ~ support_flag
+      ),
+      prior_gpei_2016_2024 = if_else(is_oos, NA_real_, prior_serotype),
+      p_posterior_gpei_2016_2024 = if_else(is_oos, NA_real_, triage_gpei$posterior_c),
+      p_posterior_gpei_lo = if_else(is_oos, NA_real_, triage_gpei$posterior_lo),
+      p_posterior_gpei_hi = if_else(is_oos, NA_real_, triage_gpei$posterior_hi),
+      relative_fitness_proxy_vead044 = if_else(is_oos, NA_real_, relative_fitness_proxy_vead044)
     )
   if ("llr_core" %in% names(out)) {
     out <- out |>
       mutate(
-        llr_core = if_else(is_wild, NA_real_, llr_core),
-        llr_nag = if_else(is_wild, NA_real_, llr_nag)
+        llr_core = if_else(is_oos, NA_real_, llr_core),
+        llr_nag = if_else(is_oos, NA_real_, llr_nag)
       )
   }
   out

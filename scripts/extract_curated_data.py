@@ -445,6 +445,16 @@ def main() -> None:
     write_gzip_deterministic(out_meta, meta_bytes)
     output_hashes[out_meta.name] = sha256_file(out_meta)
 
+    # Also snapshot the canonical VDPV lineage group catalog (display_label, event_type,
+    # gpln_emergence_group, countries_spanned, years, evidence references, notes) when present.
+    groups_path = final_dir / "audit" / "vdpv_lineage_groups.tsv.gz"
+    if groups_path.exists():
+        with gzip.open(groups_path, "rb") as fh:
+            groups_raw = fh.read()
+        out_groups = args.output_dir / "vdpv_lineage_groups.tsv.gz"
+        write_gzip_deterministic(out_groups, groups_raw)
+        output_hashes[out_groups.name] = sha256_file(out_groups)
+
     manifest = {
         "source_dataset": "enterovirus-genbank-curated",
         "release_version": build_manifest.get("release_version"),

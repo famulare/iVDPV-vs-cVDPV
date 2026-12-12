@@ -182,4 +182,42 @@ stopifnot(
   max(abs(pr$p_balanced - pt_pred$p_balanced)) < 1e-10
 )
 
-cat("All v2.1 classifier, curated-artifact, codon-divergence, 1C-discovery, and parity tests PASSED.\n")
+# --- 4. Intra-VP1 intertypic capsid recombinant QC guardrail -----------------
+# Confirmed S3/S2 3'-VP1 recombinants and S2/S3 penta-recombinant must be gated
+# as qc_fail_vp1_capsid_recombinant (NA clock score); non-recombinant training,
+# Sabin-like, Russian orphanage PV3, and Finnish chronic shedder must NOT trigger.
+recomb_pos_acc <- c("AF541919", "GU380281", "FJ859183", "MG212478", "AY948201")
+recomb_neg_acc <- c("MT645947", "OQ417779", "KC784373", "AF462418")
+r_pos <- meta |> filter(accession %in% recomb_pos_acc)
+r_neg <- meta |> filter(accession %in% recomb_neg_acc)
+stopifnot(
+  nrow(r_pos) == length(recomb_pos_acc),
+  all(r_pos$vp1_is_intertypic_recombinant),
+  all(r_pos$support_flag == "qc_fail_vp1_capsid_recombinant"),
+  all(is.na(r_pos$p_balanced)),
+  nrow(r_neg) == length(recomb_neg_acc),
+  all(!r_neg$vp1_is_intertypic_recombinant),
+  all(!is.na(r_neg$p_balanced)),
+  # Zero training or Sabin-like false positives
+  sum(tr$vp1_is_intertypic_recombinant, na.rm = TRUE) == 0L,
+  sum(meta$vp1_is_intertypic_recombinant[as.character(meta$poliovirus_classification) == "Sabin-like"], na.rm = TRUE) == 0L
+)
+
+# --- 5. Unclassified VDPV / VDPV-n lineage classification outputs ------------
+vdpv_lin_path <- file.path("analyses", "vdpv-classification", "vdpv_lineage_classifications.csv")
+stopifnot(file.exists(vdpv_lin_path))
+vlin <- readr::read_csv(vdpv_lin_path, show_col_types = FALSE)
+canon_vlin <- vlin |> filter(!is_unresolved_anomaly)
+chronic_6 <- c("PV2-EST-2008-1", "PV2-SVK-2003-1", "PV3-FIN-2009-1",
+               "PV2-ISR-1998-1", "PV2-FIN-2008-1", "PV3-EST-2002-1")
+stopifnot(
+  nrow(canon_vlin) == 213L,
+  sum(vlin$is_unresolved_anomaly) == 1L,
+  sum(canon_vlin$is_vp1_capsid_recombinant) == 24L,
+  sum(canon_vlin$is_vp1_capsid_recombinant & canon_vlin$virus_type == "PV3") == 23L,
+  all(canon_vlin$attribution_tier[canon_vlin$lineage_group_id %in% chronic_6] == "Strong iVDPV-like (≥10:1)"),
+  canon_vlin$median_p_balanced[canon_vlin$lineage_group_id == "PV2-PER-1983-1"] > 0.90,
+  canon_vlin$median_p_balanced[canon_vlin$lineage_group_id == "PV3-RUS-2014-1"] > 0.70
+)
+
+cat("All v2.1 classifier, curated-artifact, codon-divergence, 1C-discovery, recombinant-QC, VDPV-lineage, and parity tests PASSED.\n")

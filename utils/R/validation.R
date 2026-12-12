@@ -133,13 +133,23 @@ prepare_v2_reference_table <- function(meta,
     "syn_nt_diffs", "gk_nt_diffs", "bg_nt_diffs", "nag_nt_diffs", "core_nt_diffs",
     "nt_substitutions", "nt_diff", "d_n", "d_s",
     "d_n_gk", "d_n_bg", "d_n_nag", "d_n_core", "d_total", "d_n_rate", "d_s_rate",
-    "vdpv_nt_thresh", "is_epi_subthreshold", "y_min_bg", "y_min_core"
+    "vdpv_nt_thresh", "is_epi_subthreshold", "y_min_bg", "y_min_core",
+    "vp1_is_intertypic_recombinant", "vp1_recomb_partner",
+    "vp1_recomb_msa_start_codon", "vp1_recomb_msa_end_codon",
+    "vp1_recomb_nt_gain", "vp1_recomb_seg_own_mm",
+    "vp1_recomb_seg_other_mm", "vp1_recomb_residual_nt"
   )
 
   base_meta <- meta |>
     select(-any_of(c(div_cols, "aligned_vp1", "aligned_vp1_id")))
 
   serotypes <- intersect(c("PV1", "PV2", "PV3"), unique(as.character(base_meta$virus_type)))
+  ref_msa <- build_sabin_msa_reference_matrix(
+    msa_map = msa_map,
+    project_dir = project_dir,
+    data_dir = data_dir,
+    reference_dir = reference_dir
+  )
 
   recomputed <- map_dfr(serotypes, function(vt) {
     sub <- base_meta |> filter(as.character(virus_type) == vt)
@@ -167,6 +177,14 @@ prepare_v2_reference_table <- function(meta,
       nag_codons = nag_codons
     )
 
+    non_wild_acc <- sub$accession[as.character(sub$poliovirus_classification) != "wild"]
+    recomb_tbl <- detect_vp1_intertypic_recombinant_table(
+      query_seqs = seqs[non_wild_acc],
+      serotype = vt,
+      ref_msa = ref_msa,
+      msa_map = msa_map
+    )
+
     # Exact aligned VP1 string ID within serotype (detects exact duplicates cleanly)
     vp1_str <- unname(q_seqs)
     uniq_str <- unique(vp1_str)
@@ -174,7 +192,9 @@ prepare_v2_reference_table <- function(meta,
 
     sub |>
       left_join(div_tbl, by = "accession") |>
+      left_join(recomb_tbl, by = "accession") |>
       mutate(
+        vp1_is_intertypic_recombinant = replace_na(vp1_is_intertypic_recombinant, FALSE),
         aligned_vp1_id = vp1_id,
         gatekeeper_tier = gatekeeper_tier
       )
@@ -428,10 +448,13 @@ build_provisional_lineage_groups <- function(df,
   )
   acgt_n <- if ("vp1_acgt_nt" %in% names(df)) as.integer(df$vp1_acgt_nt) else rep(900L, n)
 
-  # Load aligned VP1 strings lazily only for serotypes that have multi-row ISO-* groups
+  # Load aligned VP1 strings lazily only for serotypes that have multi-row ISO-* groups.
+  # Both `REP-*` (same-specimen platform replicates) and `TECH-*` (confirmed same-isolate
+  # VP1/complete-genome re-sequencing twins in curated Release 5.5.0+) deduplicate directly,
+  # retaining the highest-scope / most-complete sequence.
   multi_sgs <- names(which(table(sg[nzchar(sg)]) >= 2L))
   iso_sgs <- multi_sgs[grepl("^ISO-", multi_sgs)]
-  rep_sgs <- multi_sgs[grepl("^REP-", multi_sgs)]
+  rep_sgs <- multi_sgs[grepl("^(REP|TECH)-", multi_sgs)]
 
   for (g in rep_sgs) {
     idx <- which(sg == g)
@@ -977,7 +1000,11 @@ audit_extrapolation_grid <- function(full_fits, model_specs, gatekeeper_tier = "
 
 audit_ood_environmental_vdpvs <- function(full_meta_v2, full_fits, model_specs, min_ds = 40) {
   ood <- full_meta_v2 |>
-    filter(as.character(poliovirus_classification) == "VDPV", d_s >= min_ds)
+    filter(
+      as.character(poliovirus_classification) == "VDPV",
+      d_s >= min_ds,
+      !replace_na(vp1_is_intertypic_recombinant, FALSE)
+    )
   if (nrow(ood) == 0L) return(tibble())
 
   map_dfr(names(full_fits), function(m_name) {

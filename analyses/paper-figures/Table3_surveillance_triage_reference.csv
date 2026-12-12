@@ -1,0 +1,6 @@
+"Sequence Signal Tier","Sequence Odds","Concrete VP1 Example (Type 2)","Balanced (50%)","PV2 GPEI (86%)","PV1 GPEI (36%)","PV3 GPEI (12%)","Suggested Surveillance Action"
+"Strong cVDPV signal",">= 10:1 cVDPV","<= 2 Core AA changes at ~4 yr (30 syn, 0 N-Ag)","91%","98%","85%","57%","Strongly consistent with circulation; prioritize outbreak response"
+"Moderate cVDPV signal","3:1 cVDPV","3–5 Core AA changes at ~4 yr (30 syn, 0 N-Ag)","75%","95%","63%","29%","Leans toward circulation; integrate with field epi & coverage"
+"Uncertain / Too early","1:1 (neutral)","6–7 Core AA at ~4 yr, or most isolates <1.5 yr","50%","86%","36%","12%","Sequence uninformative alone; rely on field investigation & repeat sampling"
+"Moderate iVDPV signal","3:1 iVDPV","8–9 Core AA changes at ~4 yr (30 syn, 0 N-Ag)","25%","67%","16%","4%","Leans toward chronic shedding; initiate PID search alongside standard response"
+"Strong iVDPV signal",">= 10:1 iVDPV",">= 10 Core AA changes at ~4 yr (30 syn, 0 N-Ag)","9%","38%","5%","1%","Strong intrahost signature; investigate chronic PID shedder (keep surveillance alert)"

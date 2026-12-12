@@ -15,10 +15,10 @@
       "vp1_start_1based": 2480
     },
     "PV2": {
-      "extracted_rows": 3538,
+      "extracted_rows": 3537,
       "reference_accession": "AY184220",
       "skipped_below_min_vp1_nt": 389,
-      "skipped_engineered": 9,
+      "skipped_engineered": 10,
       "skipped_missing_meta": 0,
       "source_alignment": "final/alignments/PV2_unified_aln.fasta.gz",
       "upstream_fasta_sha256": "672e53c37f908b2df2ca1d4b3660ce69dd4ece1240be9c5d34a19e5c82900816",
@@ -51,19 +51,20 @@
   },
   "outputs_sha256": {
     "PV1_vp1.fasta.gz": "27850ac2059c196aa02502a20107fbc2bb76fcb6021c272f71b437e66771e1b0",
-    "PV2_vp1.fasta.gz": "8cc05cbd271218cae1c4ffd62399fc7cc9b35993e33916f790adba341134b684",
+    "PV2_vp1.fasta.gz": "c37b8960c190249d72e1ec7285c530b2199df8b458973c86b125f0d9d6f68a80",
     "PV3_vp1.fasta.gz": "5651523bd675cec0557d4ec37cc37a6ca28c6cdcba3c8a13fc6f1797ef10047c",
-    "poliovirus_vp1_metadata.tsv.gz": "ad73d654e949c2df66c1e5b8e9b3307bd096fb49fe8db34ad3e1940b1ba196e0"
+    "poliovirus_vp1_metadata.tsv.gz": "36629cfe325ec141ce58b183dd81aa4fff6d37301cfe01b89cb79f661da340b5",
+    "vdpv_lineage_groups.tsv.gz": "da3a505b9ce13d034ded36ee106423339d0967e0df1940dd9f4d37a9c1472be6"
   },
   "release_version": "5.5.0",
   "schema_version": "2.4.1",
   "source_dataset": "enterovirus-genbank-curated",
   "source_files": {
-    "build_manifest.json": "6e9f6af5c1b1a00a7d2818cb80e76b0d52aae10958853140f9081ac3f17c1893",
+    "build_manifest.json": "2c8bd0ab3cee67414b28a09eba08241670a8db8e7a9a2e8f320e9378d8a739a0",
     "reference_region_coordinates.tsv": "41420f9e5a5d3804f6370c0b41fa487365e5dc0a85e1f85c191082f15f9551e1",
-    "sequence_metadata_vouched.tsv.gz": "a50653fa0077ade1a685bb9839908479d3ddbd9a0101d989052e6f10a99e516c",
-    "vdpv_lineage_groups.tsv.gz": "a9fdd7b38fe1181ea607a7969d8bca70eb2cc7a039be1c61555592f7d933a107",
-    "vdpv_lineage_reconciliation.tsv.gz": "0cd9bd0bb6374494663c3ad2cb07f16c6fd7a22739be470931c054030f0bffc5"
+    "sequence_metadata_vouched.tsv.gz": "04ef6157b8a64c2092132e0b14d577124747902765e3c8694902ec28243d72c1",
+    "vdpv_lineage_groups.tsv.gz": "bfddc3e20f7beb3e0a7d6823c9efc0911527b627f0cd9d71042259a1c10bf194",
+    "vdpv_lineage_reconciliation.tsv.gz": "628064b8598304a89df2652957955acd24c952c39f4acdad30b12a3b0ee58fb8"
   },
   "summary": {
     "PV1": {
@@ -71,11 +72,11 @@
         "<blank>": 4,
         "Sabin": 7,
         "Sabin-like": 983,
-        "VDPV": 21,
-        "cVDPV": 288,
+        "VDPV": 13,
+        "cVDPV": 291,
         "chimera": 2,
         "engineered/lab": 1,
-        "iVDPV": 50,
+        "iVDPV": 55,
         "nOPV": 1,
         "vaccine": 4,
         "wild": 1816
@@ -93,35 +94,35 @@
       "cov_ge_95_by_class": {
         "<blank>": 4,
         "Sabin": 5,
-        "Sabin-like": 1540,
-        "VDPV": 539,
+        "Sabin-like": 1542,
+        "VDPV": 308,
         "VDPV-n": 2,
-        "cVDPV": 1172,
+        "cVDPV": 1375,
         "cVDPV-n": 25,
         "engineered/lab": 1,
-        "iVDPV": 71,
+        "iVDPV": 96,
         "nOPV": 1,
         "nOPV-L": 28,
         "vaccine": 1,
         "wild": 35
       },
       "cov_ge_95_with_internal_del_by_class": {
-        "VDPV": 9,
-        "cVDPV": 4,
+        "Sabin-like": 1,
+        "cVDPV": 12,
         "iVDPV": 4
       },
-      "extracted_total": 3538,
+      "extracted_total": 3537,
       "frameshift_by_class": {}
     },
     "PV3": {
       "cov_ge_95_by_class": {
         "<blank>": 4,
         "Sabin": 7,
-        "Sabin-like": 869,
-        "VDPV": 66,
+        "Sabin-like": 870,
+        "VDPV": 52,
         "cVDPV": 54,
         "chimera": 2,
-        "iVDPV": 58,
+        "iVDPV": 71,
         "nOPV": 1,
         "vaccine": 3,
         "wild": 196
@@ -135,14 +136,14 @@
       }
     }
   },
-  "upstream_code_sha256": "9b649242d6b0abe3290f30596034d7ea558840dd06459762a88b4186cd4f739a",
+  "upstream_code_sha256": "d4c0d861ac2433767a673a7e40625fd1196b907a1952e32692c8ca09f167fe05",
   "upstream_inputs": {
-    "decisions_sha256": "db9489d1eedc71e3837d7268288e07740f666851b3917bde12d7bdd0f0e2bff4",
+    "decisions_sha256": "41c240bf250924f70adb73fe1c9a1653de4bcdf5bbdabde9041bf17f377240a7",
     "raw_archive_sha256": "96848ce1c275359e25736beb21831acbfccb1b503d3b718cf131eca741abc609",
     "raw_record_count": 25727,
     "raw_uncompressed_sha256": "d72e8e4dad2b0a1b1953bc827397b917c9ca8a50542f637dc83ce046a5fed2f3",
-    "rules_sha256": "ac2541e7eb4a66fa6b0152b18d2a412eee1978b3df187c30cbd867f25c848314",
-    "vdpv_lineage_groups_sha256": "fe5e474f7a7d381dfaef2e9213caa6b432c06d910b6b48494e24498888291df6",
-    "vdpv_lineage_reconciliation_sha256": "dd37f1bd84bf086e26d387f0f258be6ae439d251f77715a40a6a8784f5e43bd4"
+    "rules_sha256": "39bf81d4e9152427abab615cd877e043528f5c4477b5c825b284deccd479f861",
+    "vdpv_lineage_groups_sha256": "cd8e49671e52cd761de73351760e1efbd357aafa97cf821879324059057adf67",
+    "vdpv_lineage_reconciliation_sha256": "d3ad10efb6db9275335bd9287eec5263ee29a3496d119f769bcd794177a353d9"
   }
 }
