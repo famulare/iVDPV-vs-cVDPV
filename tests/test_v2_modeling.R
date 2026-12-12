@@ -11,23 +11,30 @@ suppressPackageStartupMessages({
 source(file.path("utils", "R", "common.R"))
 source(file.path("utils", "R", "validation.R"))
 source(file.path("utils", "R", "generative_models.R"))
+source(file.path("utils", "R", "site_discovery.R"))
 source(file.path("utils", "R", "scoring_export.R"))
 
-# --- 1. Gatekeeper catalog matches canonical Sabin 1/2/3 references exactly ---
+# --- 1. Gatekeeper & POLIO_unified MSA codon map match canonical Sabin refs ---
 gk_cat <- validate_vp1_gatekeeper_catalog()
+msa_map <- validate_vp1_msa_codon_map()
 stopifnot(
   all(c("PV1", "PV2", "PV3") %in% gk_cat$virus_type),
   identical(vp1_gatekeeper_codons("PV2", "primary", gk_cat), 143L),
   identical(vp1_gatekeeper_codons("PV3", "primary", gk_cat), c(6L, 54L)),
   identical(vp1_gatekeeper_codons("PV1", "primary", gk_cat), c(88L, 90L, 99L, 106L)),
-  identical(vp1_gatekeeper_codons("PV2", "none", gk_cat), integer(0L))
+  identical(vp1_gatekeeper_codons("PV2", "none", gk_cat), integer(0L)),
+  nrow(msa_map) == 306L,
+  length(vp1_nag_codons("PV1", msa_map)) == 31L,
+  length(vp1_nag_codons("PV2", msa_map)) == 30L,
+  length(vp1_nag_codons("PV3", msa_map)) == 31L
 )
 
-# --- 2. Gatekeeper-split codon counting invariants ----------------------------
+# --- 2. 3-way disjoint (GK / N-Ag / Core) codon & nt counting invariants ------
 ref2 <- read_sabin_vp1("PV2")
 gk2 <- vp1_gatekeeper_codons("PV2", "primary", gk_cat)
+nag2 <- vp1_nag_codons("PV2", msa_map)
 
-# Mutate gatekeeper VP1-143 (ATT -> ACT, I143T) + 1 background nonsyn + 1 syn + 1 in-frame del
+# Mutate gatekeeper VP1-143 (ATT -> ACT, I143T) + 1 Core nonsyn + 1 N-Ag nonsyn + 1 syn + 1 in-frame del
 q_test <- ref2$nt
 substr(q_test, 3L * 143L - 2L, 3L * 143L) <- "ACT"  # gatekeeper I143T
 c1 <- substr(ref2$nt, 1, 3)
@@ -35,36 +42,57 @@ syn_c1 <- names(.CODON_TABLE)[.CODON_TABLE == .CODON_TABLE[[c1]] & names(.CODON_
 substr(q_test, 1, 3) <- syn_c1
 c2 <- substr(ref2$nt, 4, 6)
 ns_c2 <- names(.CODON_TABLE)[.CODON_TABLE != .CODON_TABLE[[c2]] & .CODON_TABLE != "*"][[1L]]
-substr(q_test, 4, 6) <- ns_c2
-substr(q_test, 31, 33) <- "---"  # 1-codon internal in-frame deletion at codon 11 (background)
+substr(q_test, 4, 6) <- ns_c2                       # Core nonsyn (codon 2)
+c95 <- substr(ref2$nt, 3L * 95L - 2L, 3L * 95L)
+ns_c95 <- names(.CODON_TABLE)[.CODON_TABLE != .CODON_TABLE[[c95]] & .CODON_TABLE != "*"][[1L]]
+substr(q_test, 3L * 95L - 2L, 3L * 95L) <- ns_c95   # N-Ag1 nonsyn (codon 95)
+substr(q_test, 31, 33) <- "---"                     # 1-codon internal in-frame deletion at codon 11 (Core)
 
-st <- codon_divergence_stats(ref2$nt, q_test, label = "gk_bg_del", gatekeeper_codons = gk2)
+st <- codon_divergence_stats(ref2$nt, q_test, label = "gk_nag_core_del",
+                             gatekeeper_codons = gk2, nag_codons = nag2)
 stopifnot(
   st$gk_total_codons == 1L,
   st$gk_assessable_codons == 1L,
   st$gk_nonsynonymous_codons == 1L,
-  st$bg_total_codons == 300L,
-  st$bg_assessable_codons == 300L,
-  st$bg_nonsynonymous_codons == 2L,  # 1 background sub + 1 in-frame deletion
+  st$nag_total_codons == 30L,
+  st$nag_assessable_codons == 30L,
+  st$nag_nonsynonymous_codons == 1L,
+  st$core_total_codons == 270L,
+  st$core_assessable_codons == 270L,
+  st$core_nonsynonymous_codons == 2L,  # 1 Core sub + 1 Core in-frame deletion
+  st$bg_total_codons == st$nag_total_codons + st$core_total_codons,
+  st$bg_nonsynonymous_codons == st$nag_nonsynonymous_codons + st$core_nonsynonymous_codons,
   st$nonsynonymous_codons == st$gk_nonsynonymous_codons + st$bg_nonsynonymous_codons,
-  st$assessable_codons == st$gk_assessable_codons + st$bg_assessable_codons,
+  st$assessable_codons == st$gk_assessable_codons + st$nag_assessable_codons + st$core_assessable_codons,
+  st$syn_nt_diffs + st$gk_nt_diffs + st$bg_nt_diffs == st$nt_substitutions + st$indel_codons,
+  st$bg_nt_diffs == st$nag_nt_diffs + st$core_nt_diffs,
   abs(st$bg_exposure - 1.0) < 1e-12,
+  abs(st$core_exposure - 1.0) < 1e-12,
+  abs(st$nag_exposure - 1.0) < 1e-12,
   st$d_n_gk == 1,
-  st$d_n_bg == 2,
+  st$d_n_nag == 1,
+  st$d_n_core == 2,
+  st$d_n_bg == 3,
   st$d_s == 1,
-  st$d_total == 4
+  st$d_total == 5
 )
 
-# Terminal gap + IUPAC ambiguity reduce bg_exposure cleanly without false mutations
+# Terminal gap + IUPAC ambiguity reduce core_exposure & bg_exposure cleanly without false mutations
 q_amb <- q_test
-substr(q_amb, 901, 903) <- "---"  # trailing missing coverage (codon 301, background)
-substr(q_amb, 10, 12) <- "NNN"    # ambiguous codon 4 (background)
-st_amb <- codon_divergence_stats(ref2$nt, q_amb, label = "amb_edge", gatekeeper_codons = gk2)
+substr(q_amb, 901, 903) <- "---"  # trailing missing coverage (codon 301, Core)
+substr(q_amb, 10, 12) <- "NNN"    # ambiguous codon 4 (Core)
+st_amb <- codon_divergence_stats(ref2$nt, q_amb, label = "amb_edge",
+                                 gatekeeper_codons = gk2, nag_codons = nag2)
 stopifnot(
   st_amb$bg_assessable_codons == 298L,
+  st_amb$core_assessable_codons == 268L,
+  st_amb$nag_assessable_codons == 30L,
   abs(st_amb$bg_exposure - 298 / 300) < 1e-12,
-  st_amb$bg_nonsynonymous_codons == 2L,
-  abs(st_amb$d_n_bg - 2 * 300 / 298) < 1e-9,
+  abs(st_amb$core_exposure - 268 / 270) < 1e-12,
+  st_amb$bg_nonsynonymous_codons == 3L,
+  st_amb$core_nonsynonymous_codons == 2L,
+  st_amb$nag_nonsynonymous_codons == 1L,
+  abs(st_amb$d_n_bg - 3 * 300 / 298) < 1e-9,
   st_amb$gk_nonsynonymous_codons == 1L
 )
 
@@ -221,7 +249,7 @@ pt_zero_ki <- export_vead044_parameter_table(fit_uni, gatekeeper_tier = "primary
 xl_zero <- score_from_exported_params(pt_zero_ki, "PV2", bg_nonsyn = 10, d_s = 50)
 stopifnot(is.finite(xl_zero$llr), xl_zero$mu_i > xl_zero$mu_c)
 
-# Updated vead044 relative-fitness mechanistic proxy check (on locked unified model)
+# Updated vead044 relative-fitness mechanistic proxy check (on locked 1-ch unified model)
 rf_v2 <- compute_vead044_relative_fitness(tr_dedup, fit_uni)
 stopifnot(
   all(rf_v2$relative_fitness_proxy_vead044 > 0 & rf_v2$relative_fitness_proxy_vead044 <= 1.0 + 1e-12),
@@ -229,4 +257,110 @@ stopifnot(
     mean(rf_v2$relative_fitness_proxy_vead044[tr_dedup$y == 0L])
 )
 
-cat("All v2 gatekeeper, validation, unified-saturating physics, and Excel-parity tests PASSED.\n")
+# --- 6. Exact discrete convolution truncation & v2.1 two-channel model -------
+# Verify GPEI truncation floor invariants on active training rows (epi-linked uncensored!)
+stopifnot(
+  sum(tr_dedup$is_epi_subthreshold) > 0L,
+  all(tr_dedup$y_min_bg[tr_dedup$is_epi_subthreshold] == 0L),
+  all(tr_dedup$bg_nonsynonymous_codons >= tr_dedup$y_min_bg),
+  all(tr_dedup$core_nonsynonymous_codons >= tr_dedup$y_min_core)
+)
+
+# Verify vectorized .log_p_sum_nb_ge() matches exact brute-force discrete convolution to < 1e-12
+ym_test <- c(0L, 1L, 3L, 6L, 9L)
+mu1_t <- c(1.5, 0.8, 1.2, 2.1, 0.4)
+mu2_t <- c(0.5, 0.3, 0.9, 0.6, 0.2)
+lp_vec <- .log_p_sum_nb_ge(ym_test, mu1_t, 12.0, mu2_t, 8.0)
+for (i in seq_along(ym_test)) {
+  m <- ym_test[[i]]
+  if (m == 0L) {
+    stopifnot(abs(lp_vec[[i]]) < 1e-12)
+  } else {
+    # Brute-force sum of P(Y1 + Y2 < m) over all (u, v) with u + v < m
+    p_lt <- 0
+    for (u in 0L:(m - 1L)) {
+      for (v in 0L:(m - 1L - u)) {
+        p_lt <- p_lt + stats::dnbinom(u, mu = mu1_t[[i]], size = 12.0) *
+          stats::dnbinom(v, mu = mu2_t[[i]], size = 8.0)
+      }
+    }
+    stopifnot(abs(exp(lp_vec[[i]]) - (1 - p_lt)) < 1e-12)
+  }
+}
+
+# Fit v2.1 primary two-channel Core+N-Ag model (GPEI left-truncated, hierarchical kappa_I)
+fit_2ch <- fit_vead044_nb_two_channel(
+  tr_dedup, serotype_kappa_i = TRUE, use_vdpv_truncation = TRUE, score_channels = "both"
+)
+p2 <- fit_2ch$params
+stopifnot(
+  fit_2ch$convergence == 0L,
+  all(p2$kappa_c_core > p2$kappa_i_core),
+  all(p2$m_i_core > 0 & p2$m_i_core < p2$l_core),
+  # PV3 pools cleanly between PV1 and PV2
+  p2$m_i_core[["PV1"]] < p2$m_i_core[["PV3"]],
+  p2$m_i_core[["PV3"]] < p2$m_i_core[["PV2"]],
+  # Cross-serotype N-Ag adaptation shrinks PV1/PV2 near/below 0 while accommodating PV3
+  p2$delta_nag[["PV1"]] < 0.25,
+  p2$delta_nag[["PV2"]] < 0.25,
+  p2$delta_nag[["PV3"]] > 0.50
+)
+
+# Strict Core-channel monotonicity & exact Sabin origin neutrality across PV1/PV2/PV3
+for (vt in c("PV1", "PV2", "PV3")) {
+  mono_2ch <- tibble(
+    virus_type = factor(vt, levels = c("PV1", "PV2", "PV3")),
+    d_s = 25,
+    core_nonsynonymous_codons = 0:20,
+    nag_nonsynonymous_codons = 1L,
+    core_exposure = 1.0,
+    nag_exposure = 1.0,
+    bg_exposure = 1.0
+  )
+  pr_m <- predict_vead044_nb_two_channel(fit_2ch, mono_2ch)
+  stopifnot(all(diff(pr_m$llr_core) < 0), all(diff(pr_m$llr) < 0))
+}
+
+extrap_2ch <- audit_extrapolation_grid(
+  list(gen_vead044_nb_core_nag = fit_2ch),
+  list(gen_vead044_nb_core_nag = list(predict = predict_vead044_nb_two_channel)),
+  gatekeeper_tier = "primary"
+)
+stopifnot(
+  all(abs(extrap_2ch$p_balanced[extrap_2ch$scenario == "origin_sabin"] - 0.50) < 0.05),
+  all(extrap_2ch$p_balanced[extrap_2ch$scenario == "silent_circ_ds85_low_bg"] > 0.90),
+  all(extrap_2ch$p_balanced[extrap_2ch$scenario == "chronic_ivdpv_ds80"] < 0.05)
+)
+
+# Bit-exact parity between predict_vead044_nb_two_channel() and score_from_two_channel_params()
+pt_2ch <- export_vead044_parameter_table(fit_2ch, gatekeeper_tier = "primary")
+parity_2ch <- tibble(
+  virus_type = factor(c("PV1", "PV2", "PV3", "PV1", "PV2", "PV3"), levels = c("PV1", "PV2", "PV3")),
+  core_nonsynonymous_codons = c(0L, 1L, 2L, 10L, 15L, 16L),
+  nag_nonsynonymous_codons = c(0L, 0L, 3L, 2L, 4L, 3L),
+  d_s = c(0, 3, 8, 55, 85, 90),  # includes below-threshold d_s = 0, 3
+  core_exposure = c(1.0, 0.96, 0.99, 1.0, 0.95, 0.98),
+  nag_exposure = c(1.0, 1.0, 0.97, 1.0, 0.97, 1.0),
+  bg_exposure = c(1.0, 0.97, 0.98, 1.0, 0.96, 0.98)
+)
+r_2ch <- predict_vead044_nb_two_channel(fit_2ch, parity_2ch)
+par_2ch <- score_from_two_channel_params(
+  pt_2ch,
+  serotype = parity_2ch$virus_type,
+  core_nonsyn = parity_2ch$core_nonsynonymous_codons,
+  nag_nonsyn = parity_2ch$nag_nonsynonymous_codons,
+  d_s = parity_2ch$d_s,
+  core_exposure = parity_2ch$core_exposure,
+  nag_exposure = parity_2ch$nag_exposure,
+  prior_c = 0.35
+)
+triage_2ch <- compose_triage_score(r_2ch$llr, prior_c = 0.35, cost_ratio_c_over_i = 10)
+stopifnot(
+  max(abs(r_2ch$llr - par_2ch$llr)) < 1e-10,
+  max(abs(r_2ch$llr_core - par_2ch$llr_core)) < 1e-10,
+  max(abs(r_2ch$llr_nag - par_2ch$llr_nag)) < 1e-10,
+  max(abs(r_2ch$p_balanced - par_2ch$p_balanced)) < 1e-10,
+  max(abs(triage_2ch$posterior_c - par_2ch$posterior_c)) < 1e-10
+)
+
+cat("All v2.1 MSA-compartment, GPEI-truncation, two-channel Core+N-Ag, and parity tests PASSED.\n")

@@ -123,7 +123,9 @@ format_llr_predictions <- function(llr, llr_se, newdata, clamp_llr = 25) {
                             shared_dispersion = TRUE,
                             allow_serotype_offsets = TRUE,
                             allow_ivdpv_early_shift = FALSE,
-                            include_neutral_drift = FALSE) {
+                            include_neutral_drift = FALSE,
+                            serotype_kappa_i = FALSE,
+                            l_max = c(PV1 = 298, PV2 = 300, PV3 = 298)) {
   trajectory_form <- match.arg(trajectory_form)
   idx <- 1L
   if (allow_serotype_offsets) {
@@ -139,14 +141,29 @@ format_llr_predictions <- function(llr, llr_se, newdata, clamp_llr = 25) {
 
   if (trajectory_form == "unified_saturating") {
     omega_0 <- exp(par[[idx]]); idx <- idx + 1L
-    kappa_i <- exp(par[[idx]]); idx <- idx + 1L
-    delta_kappa <- exp(par[[idx]]); idx <- idx + 1L
-    kappa_c <- kappa_i + delta_kappa
+    if (serotype_kappa_i) {
+      u_ki <- c(PV1 = par[[idx]], PV2 = par[[idx + 1L]], PV3 = par[[idx + 2L]])
+      idx <- idx + 3L
+      delta_kappa <- exp(par[[idx]]); idx <- idx + 1L
+      # Physical VP1 codon bound: M_{I,s} = L_s * plogis(-u_{I,s}) in (0, L_s),
+      # so kappa_{I,s} = omega_0 / M_{I,s} >= omega_0 / L_s smoothly everywhere.
+      p_perm_i <- stats::plogis(-u_ki)
+      m_i <- l_max[c("PV1", "PV2", "PV3")] * p_perm_i
+      kappa_i <- omega_0 / m_i
+      kappa_c <- kappa_i + delta_kappa
+      m_c <- omega_0 / kappa_c
+    } else {
+      u_ki <- NULL
+      p_perm_i <- NULL
+      kappa_i <- exp(par[[idx]]); idx <- idx + 1L
+      delta_kappa <- exp(par[[idx]]); idx <- idx + 1L
+      kappa_c <- kappa_i + delta_kappa
+      m_c <- omega_0 / kappa_c
+      m_i <- omega_0 / kappa_i
+    }
     omega_neut <- if (include_neutral_drift) exp(par[[idx]]) else 0.0
     if (include_neutral_drift) idx <- idx + 1L
 
-    m_c <- omega_0 / kappa_c
-    m_i <- omega_0 / kappa_i
     omega_c <- NA_real_
     delta_omega <- NA_real_
     omega_i <- NA_real_
@@ -155,6 +172,8 @@ format_llr_predictions <- function(llr, llr_se, newdata, clamp_llr = 25) {
     delta_omega <- exp(par[[idx]]); idx <- idx + 1L
     omega_i <- omega_c + delta_omega
     omega_0 <- NA_real_
+    u_ki <- NULL
+    p_perm_i <- NULL
     kappa_c <- NA_real_
     kappa_i <- NA_real_
     delta_kappa <- NA_real_
@@ -166,14 +185,18 @@ format_llr_predictions <- function(llr, llr_se, newdata, clamp_llr = 25) {
   ivdpv_early_mult <- if (allow_ivdpv_early_shift) exp(par[[idx]]) else 1.0
   if (allow_ivdpv_early_shift) idx <- idx + 1L
 
-  theta_c <- exp(par[[idx]]); idx <- idx + 1L
-  theta_i <- if (shared_dispersion) theta_c else exp(par[[idx]])
+  theta_c <- exp(pmin(pmax(par[[idx]], -8), 10)); idx <- idx + 1L
+  theta_i <- if (shared_dispersion) theta_c else exp(pmin(pmax(par[[idx]], -8), 10))
 
   list(
     trajectory_form = trajectory_form,
+    serotype_kappa_i = serotype_kappa_i,
+    l_max = l_max,
     alpha = c(PV1 = alpha_pv1, PV2 = alpha_pv2, PV3 = alpha_pv3),
     tau = tau,
     omega_0 = omega_0,
+    u_ki = u_ki,
+    p_perm_i = p_perm_i,
     kappa_c = kappa_c,
     kappa_i = kappa_i,
     delta_kappa = delta_kappa,
@@ -192,12 +215,15 @@ format_llr_predictions <- function(llr, llr_se, newdata, clamp_llr = 25) {
 .vead044_means <- function(p, d_s, virus_type, bg_exposure, ds_buffer = 0.5) {
   t_s <- pmax(as.numeric(d_s), 0) + ds_buffer
   exp_fac <- pmax(as.numeric(bg_exposure), 1e-4)
-  a_s <- unname(p$alpha[as.character(virus_type)])
+  vt_chr <- as.character(virus_type)
+  a_s <- unname(p$alpha[vt_chr])
   burst <- a_s * (1 - exp(-t_s / p$tau))
 
   if (identical(p$trajectory_form, "unified_saturating")) {
-    base_c <- burst + p$omega_0 * .phi_sat(p$kappa_c, t_s) + p$omega_neut * t_s
-    base_i <- (p$ivdpv_early_mult * burst) + p$omega_0 * .phi_sat(p$kappa_i, t_s) + p$omega_neut * t_s
+    kc <- if (length(p$kappa_c) == 1L) p$kappa_c else unname(p$kappa_c[vt_chr])
+    ki <- if (length(p$kappa_i) == 1L) p$kappa_i else unname(p$kappa_i[vt_chr])
+    base_c <- burst + p$omega_0 * .phi_sat(kc, t_s) + p$omega_neut * t_s
+    base_i <- (p$ivdpv_early_mult * burst) + p$omega_0 * .phi_sat(ki, t_s) + p$omega_neut * t_s
   } else {
     base_c <- burst + p$omega_c * t_s
     base_i <- (p$ivdpv_early_mult * burst) + p$omega_i * t_s
@@ -222,27 +248,73 @@ format_llr_predictions <- function(llr, llr_se, newdata, clamp_llr = 25) {
   }
 }
 
+.infer_compartment_lmax <- function(df, outcome_compartment = c("bg", "core", "nag")) {
+  outcome_compartment <- match.arg(outcome_compartment)
+  defaults <- switch(
+    outcome_compartment,
+    bg = c(PV1 = 298, PV2 = 300, PV3 = 298),
+    core = c(PV1 = 270, PV2 = 270, PV3 = 267),
+    nag = c(PV1 = 28, PV2 = 30, PV3 = 31)
+  )
+  tot_col <- paste0(outcome_compartment, "_total_codons")
+  if (!tot_col %in% names(df)) return(defaults)
+  out <- defaults
+  for (vt in c("PV1", "PV2", "PV3")) {
+    vals <- df[[tot_col]][as.character(df$virus_type) == vt]
+    vals <- vals[!is.na(vals) & vals > 0]
+    if (length(vals) > 0L) out[[vt]] <- as.numeric(stats::median(vals))
+  }
+  out
+}
+
 fit_vead044_nb <- function(train_df,
                            trajectory_form = c("unified_saturating", "linear"),
                            shared_dispersion = TRUE,
                            allow_serotype_offsets = TRUE,
                            allow_ivdpv_early_shift = FALSE,
                            include_neutral_drift = FALSE,
+                           serotype_kappa_i = FALSE,
+                           use_vdpv_truncation = FALSE,
+                           outcome_compartment = c("bg", "core", "nag"),
                            ds_buffer = 0.5,
                            serotype_shrink_sd = 0.75,
+                           kappa_shrink_sd = 1.25,
                            use_balanced_weights = TRUE,
                            include_gatekeeper_factor = FALSE,
                            include_joint_ds = FALSE) {
   trajectory_form <- match.arg(trajectory_form)
-  df <- train_df |> filter(!is.na(y), !is.na(bg_nonsynonymous_codons), !is.na(d_s))
-  y_int <- as.integer(round(as.numeric(df$bg_nonsynonymous_codons)))
+  outcome_compartment <- match.arg(outcome_compartment)
+  if (serotype_kappa_i && trajectory_form != "unified_saturating") {
+    stop("serotype_kappa_i = TRUE requires trajectory_form = 'unified_saturating'")
+  }
+
+  y_col <- paste0(outcome_compartment, "_nonsynonymous_codons")
+  exp_col <- paste0(outcome_compartment, "_exposure")
+  ymin_col <- if (outcome_compartment == "core") "y_min_core" else if (outcome_compartment == "bg") "y_min_bg" else NULL
+
+  df <- train_df |> filter(!is.na(y), !is.na(.data[[y_col]]), !is.na(d_s))
+  y_int <- as.integer(round(as.numeric(df[[y_col]])))
   y_uniq <- sort(unique(y_int))
   y_map <- match(y_int, y_uniq)
   lgamma_y1 <- lgamma(y_int + 1)
   is_c <- as.integer(df$y) == 1L
   t_s <- pmax(as.numeric(df$d_s), 0) + ds_buffer
   vt_idx <- match(as.character(df$virus_type), c("PV1", "PV2", "PV3"))
-  exp_fac <- pmax(as.numeric(df$bg_exposure), 1e-4)
+  exp_fac <- pmax(as.numeric(df[[exp_col]]), 1e-4)
+  l_max <- .infer_compartment_lmax(df, outcome_compartment)
+
+  # Observation-model GPEI VDPV left-truncation (training ONLY; epi-linked rows
+  # below GPEI nt cutoff have y_min == 0 and enter uncensored).
+  if (use_vdpv_truncation && !is.null(ymin_col) && ymin_col %in% names(df)) {
+    y_min_vec <- as.integer(pmax(df[[ymin_col]], 0L))
+    # Safety: ensure y_min never exceeds observed count (holds identically under exact nt partition)
+    y_min_vec <- pmin(y_min_vec, y_int)
+    trunc_idx <- which(y_min_vec > 0L)
+    y_min_pos <- y_min_vec[trunc_idx]
+  } else {
+    trunc_idx <- integer(0L)
+    y_min_pos <- integer(0L)
+  }
 
   w <- if (use_balanced_weights) {
     compute_balanced_cluster_weights(df, base_weight_col = "w_cluster_epoch")
@@ -251,19 +323,31 @@ fit_vead044_nb <- function(train_df,
   }
 
   init_par <- if (allow_serotype_offsets) {
-    c(log_alpha_pv1 = log(1.8), log_alpha_pv2 = log(1.0), log_alpha_pv3 = log(2.5))
+    c(log_alpha_pv1 = log(1.5), log_alpha_pv2 = log(0.9), log_alpha_pv3 = log(2.0))
   } else {
-    c(log_alpha_base = log(1.5))
+    c(log_alpha_base = log(1.3))
   }
 
   if (trajectory_form == "unified_saturating") {
-    init_par <- c(
-      init_par,
-      log_tau = log(2.0),
-      log_omega_0 = log(0.22),
-      log_kappa_i = log(0.001),
-      log_delta_kappa = log(0.06)
-    )
+    if (serotype_kappa_i) {
+      init_par <- c(
+        init_par,
+        log_tau = log(1.5),
+        log_omega_0 = log(0.22),
+        u_ki_pv1 = 1.5,
+        u_ki_pv2 = 0.0,
+        u_ki_pv3 = 0.5,
+        log_delta_kappa = log(0.06)
+      )
+    } else {
+      init_par <- c(
+        init_par,
+        log_tau = log(2.0),
+        log_omega_0 = log(0.22),
+        log_kappa_i = log(0.001),
+        log_delta_kappa = log(0.06)
+      )
+    }
     if (include_neutral_drift) init_par <- c(init_par, log_omega_neut = log(0.02))
   } else {
     init_par <- c(
@@ -285,13 +369,17 @@ fit_vead044_nb <- function(train_df,
       shared_dispersion = shared_dispersion,
       allow_serotype_offsets = allow_serotype_offsets,
       allow_ivdpv_early_shift = allow_ivdpv_early_shift,
-      include_neutral_drift = include_neutral_drift
+      include_neutral_drift = include_neutral_drift,
+      serotype_kappa_i = serotype_kappa_i,
+      l_max = l_max
     )
     a_s <- unname(p$alpha)[vt_idx]
     burst <- a_s * (1 - exp(-t_s / p$tau))
     if (trajectory_form == "unified_saturating") {
-      base_c <- burst + p$omega_0 * .phi_sat(p$kappa_c, t_s) + p$omega_neut * t_s
-      base_i <- (p$ivdpv_early_mult * burst) + p$omega_0 * .phi_sat(p$kappa_i, t_s) + p$omega_neut * t_s
+      kc <- if (serotype_kappa_i) unname(p$kappa_c)[vt_idx] else p$kappa_c
+      ki <- if (serotype_kappa_i) unname(p$kappa_i)[vt_idx] else p$kappa_i
+      base_c <- burst + p$omega_0 * .phi_sat(kc, t_s) + p$omega_neut * t_s
+      base_i <- (p$ivdpv_early_mult * burst) + p$omega_0 * .phi_sat(ki, t_s) + p$omega_neut * t_s
     } else {
       base_c <- burst + p$omega_c * t_s
       base_i <- (p$ivdpv_early_mult * burst) + p$omega_i * t_s
@@ -302,6 +390,11 @@ fit_vead044_nb <- function(train_df,
       th <- p$theta_c
       lg_term <- (lgamma(y_uniq + th) - lgamma(th))[y_map] - lgamma_y1
       ll <- lg_term + th * log(th / (th + mu_obs)) + y_int * log(mu_obs / (th + mu_obs))
+      if (length(trunc_idx) > 0L) {
+        log_p_ge <- stats::pnbinom(y_min_pos - 1L, mu = mu_obs[trunc_idx], size = th,
+                                   lower.tail = FALSE, log.p = TRUE)
+        ll[trunc_idx] <- ll[trunc_idx] - log_p_ge
+      }
     } else {
       th_c <- p$theta_c; th_i <- p$theta_i
       lg_c <- (lgamma(y_uniq + th_c) - lgamma(th_c))[y_map] - lgamma_y1
@@ -309,13 +402,16 @@ fit_vead044_nb <- function(train_df,
       th_obs <- ifelse(is_c, th_c, th_i)
       lg_term <- ifelse(is_c, lg_c, lg_i)
       ll <- lg_term + th_obs * log(th_obs / (th_obs + mu_obs)) + y_int * log(mu_obs / (th_obs + mu_obs))
+      if (length(trunc_idx) > 0L) {
+        log_p_ge <- stats::pnbinom(y_min_pos - 1L, mu = mu_obs[trunc_idx], size = th_obs[trunc_idx],
+                                   lower.tail = FALSE, log.p = TRUE)
+        ll[trunc_idx] <- ll[trunc_idx] - log_p_ge
+      }
     }
     if (any(!is.finite(ll))) return(1e12)
 
     # Weakly informative biological priors (anchored to vead044 scale; symmetric
-    # hierarchical shrinkage across PV1/PV2/PV3; natural-scale Half-Normal prior
-    # on kappa_i + smooth C^inf lower barrier so linear iVDPV (kappa_i -> 0) is
-    # well-conditioned for BFGS without pulling kappa_i upward).
+    # hierarchical shrinkage across PV1/PV2/PV3).
     log_alphas <- log(p$alpha)
     mean_la <- mean(log_alphas)
     pen <- 0.5 * ((mean_la - log(1.5)) / 1.5)^2 +
@@ -325,13 +421,26 @@ fit_vead044_nb <- function(train_df,
     }
 
     if (trajectory_form == "unified_saturating") {
-      log_ki <- log(p$kappa_i)
       pen <- pen +
         0.5 * ((log(p$tau) - log(3.0)) / 1.0)^2 +
         0.5 * ((log(p$omega_0) - log(0.22)) / 1.2)^2 +
-        0.5 * (p$kappa_i / 0.10)^2 +
-        1e-3 * exp(pmin(-2.0 * (log_ki + 8.5), 40)) +
         0.5 * ((log(p$delta_kappa) - log(0.05)) / 1.5)^2
+      if (serotype_kappa_i) {
+        # Hierarchical partial pooling on log(kappa_{I,s}) so PV3 borrows the
+        # cross-serotype mean while PV1 and PV2 separate only as far as data earn.
+        # Tiny quadratic stabilizer on u_ki prevents flat gradients at p_perm -> 1.
+        log_ki_vec <- log(p$kappa_i)
+        mean_lki <- mean(log_ki_vec)
+        pen <- pen +
+          0.5 * sum((log_ki_vec - mean_lki)^2) / (kappa_shrink_sd^2) +
+          0.5 * (mean(p$kappa_i) / 0.10)^2 +
+          1e-3 * sum(p$u_ki^2)
+      } else {
+        log_ki <- log(p$kappa_i)
+        pen <- pen +
+          0.5 * (p$kappa_i / 0.10)^2 +
+          1e-3 * exp(pmin(-2.0 * (log_ki + 8.5), 40))
+      }
       if (include_neutral_drift) {
         pen <- pen + 0.5 * ((log(p$omega_neut) - log(0.02)) / 1.2)^2
       }
@@ -357,7 +466,7 @@ fit_vead044_nb <- function(train_df,
     fn = neg_log_post,
     method = "BFGS",
     hessian = TRUE,
-    control = list(maxit = 400, reltol = 1e-8)
+    control = list(maxit = 500, reltol = 1e-8)
   )
 
   vcov_par <- tryCatch({
@@ -379,18 +488,26 @@ fit_vead044_nb <- function(train_df,
       shared_dispersion = shared_dispersion,
       allow_serotype_offsets = allow_serotype_offsets,
       allow_ivdpv_early_shift = allow_ivdpv_early_shift,
-      include_neutral_drift = include_neutral_drift
+      include_neutral_drift = include_neutral_drift,
+      serotype_kappa_i = serotype_kappa_i,
+      l_max = l_max
     ),
     convergence = opt$convergence,
+    objective = opt$value,
     trajectory_form = trajectory_form,
     shared_dispersion = shared_dispersion,
     allow_serotype_offsets = allow_serotype_offsets,
     allow_ivdpv_early_shift = allow_ivdpv_early_shift,
     include_neutral_drift = include_neutral_drift,
+    serotype_kappa_i = serotype_kappa_i,
+    use_vdpv_truncation = use_vdpv_truncation,
+    outcome_compartment = outcome_compartment,
+    l_max = l_max,
     ds_buffer = ds_buffer,
     gk_fit = gk_fit,
     ds_fit = ds_fit,
-    n_train_clusters = nrow(distinct(df, lineage_group_id, y))
+    n_train_clusters = nrow(distinct(df, lineage_group_id, y)),
+    n_truncated_rows = length(trunc_idx)
   )
 }
 
@@ -471,13 +588,18 @@ predict_marginal_ds_llr <- function(ds_fit, newdata) {
 }
 
 predict_vead044_nb <- function(fit_obj, newdata) {
-  y_cnt <- as.numeric(newdata$bg_nonsynonymous_codons)
+  comp <- fit_obj$outcome_compartment %||% "bg"
+  y_col <- paste0(comp, "_nonsynonymous_codons")
+  exp_col <- paste0(comp, "_exposure")
+  y_cnt <- as.numeric(newdata[[y_col]])
   d_s <- as.numeric(newdata$d_s)
   vt <- as.character(newdata$virus_type)
-  bg_exp <- as.numeric(newdata$bg_exposure)
+  exp_use <- if (exp_col %in% names(newdata)) as.numeric(newdata[[exp_col]]) else as.numeric(newdata$bg_exposure)
 
+  # Prediction ALWAYS uses the untruncated generative LLR so scoring is smooth
+  # and continuous below, at, and above the GPEI VDPV threshold.
   llr_bg <- .nb_llr_from_params(
-    fit_obj$params, y_cnt, d_s, vt, bg_exp,
+    fit_obj$params, y_cnt, d_s, vt, exp_use,
     ds_buffer = fit_obj$ds_buffer,
     shared_dispersion = fit_obj$shared_dispersion
   )
@@ -486,6 +608,8 @@ predict_vead044_nb <- function(fit_obj, newdata) {
   k_par <- length(fit_obj$par)
   J <- matrix(0, nrow = nrow(newdata), ncol = k_par)
   eps_fd <- 1e-4
+  serotype_ki <- isTRUE(fit_obj$serotype_kappa_i)
+  l_max <- fit_obj$l_max %||% c(PV1 = 298, PV2 = 300, PV3 = 298)
   for (j in seq_len(k_par)) {
     p_plus <- fit_obj$par; p_plus[[j]] <- p_plus[[j]] + eps_fd
     p_minus <- fit_obj$par; p_minus[[j]] <- p_minus[[j]] - eps_fd
@@ -495,7 +619,9 @@ predict_vead044_nb <- function(fit_obj, newdata) {
       shared_dispersion = fit_obj$shared_dispersion,
       allow_serotype_offsets = fit_obj$allow_serotype_offsets,
       allow_ivdpv_early_shift = fit_obj$allow_ivdpv_early_shift,
-      include_neutral_drift = isTRUE(fit_obj$include_neutral_drift)
+      include_neutral_drift = isTRUE(fit_obj$include_neutral_drift),
+      serotype_kappa_i = serotype_ki,
+      l_max = l_max
     )
     u_minus <- .vead044_unpack(
       p_minus,
@@ -503,10 +629,12 @@ predict_vead044_nb <- function(fit_obj, newdata) {
       shared_dispersion = fit_obj$shared_dispersion,
       allow_serotype_offsets = fit_obj$allow_serotype_offsets,
       allow_ivdpv_early_shift = fit_obj$allow_ivdpv_early_shift,
-      include_neutral_drift = isTRUE(fit_obj$include_neutral_drift)
+      include_neutral_drift = isTRUE(fit_obj$include_neutral_drift),
+      serotype_kappa_i = serotype_ki,
+      l_max = l_max
     )
-    l_plus <- .nb_llr_from_params(u_plus, y_cnt, d_s, vt, bg_exp, fit_obj$ds_buffer, fit_obj$shared_dispersion)
-    l_minus <- .nb_llr_from_params(u_minus, y_cnt, d_s, vt, bg_exp, fit_obj$ds_buffer, fit_obj$shared_dispersion)
+    l_plus <- .nb_llr_from_params(u_plus, y_cnt, d_s, vt, exp_use, fit_obj$ds_buffer, fit_obj$shared_dispersion)
+    l_minus <- .nb_llr_from_params(u_minus, y_cnt, d_s, vt, exp_use, fit_obj$ds_buffer, fit_obj$shared_dispersion)
     J[, j] <- (l_plus - l_minus) / (2 * eps_fd)
   }
   var_llr <- rowSums((J %*% fit_obj$vcov) * J)
@@ -517,6 +645,430 @@ predict_vead044_nb <- function(fit_obj, newdata) {
     predict_marginal_ds_llr(fit_obj$ds_fit, newdata)
 
   format_llr_predictions(llr_tot, llr_se, newdata)
+}
+
+# --- 2b. Joint Two-Channel Structural Model (Core + N-Ag; Option 1A) --------
+#
+# Partitions non-gatekeeper VP1 codons a priori via POLIO_unified MSA homology
+# (Hogle 1985 / Minor 1986 / Page 1988) into:
+#   - Core (~267-270 codons): universal vead044 purifying-selection ODE with
+#     hierarchically pooled serotype kappa_{I,core,s} bounded by L_core, shared
+#     delta_kappa_core > 0 => strict mu_C_core < mu_I_core across all serotypes.
+#   - N-Ag (~28-31 codons: N-Ag1/BC, N-Ag2/EF, N-Ag3a/C-term minus gatekeepers):
+#     same saturating ODE + strongly shrunk zero-centered serotype early
+#     transmission-adaptation offset delta_nag_s, gated smoothly by
+#     (1 - exp(-d_s / tau_rev)) so origin symmetry holds identically at d_s = 0.
+#
+# Training observation likelihood applies exact discrete convolution left-
+# truncation on Y_core + Y_nag >= y_min_bg ONLY for GPEI threshold-ascertained
+# rows (epi-linked sub-threshold rows enter uncensored). Prediction ALWAYS uses
+# the untruncated joint LLR = LLR_core + LLR_nag (smooth below & above T_s).
+
+.log_p_sum_nb_ge <- function(y_min, mu1, th1, mu2, th2) {
+  # Exact vectorized log P(Y1 + Y2 >= m) via strictly positive log-sum-exp convolution:
+  #   P(Y1 + Y2 >= m) = P(Y1 >= m) + sum_{u=0}^{m-1} P(Y1 = u) * P(Y2 >= m - u)
+  # Zero subtraction, zero underflow; vectorized over rows for u = 0..(max_m - 1).
+  n <- length(y_min)
+  if (n == 0L) return(numeric(0L))
+  max_m <- max(y_min)
+  if (max_m <= 0L) return(rep(0.0, n))
+
+  lp_mat <- matrix(-Inf, nrow = n, ncol = max_m + 1L)
+  pos <- y_min > 0L
+  if (any(pos)) {
+    lp_mat[pos, 1L] <- stats::pnbinom(
+      y_min[pos] - 1L, mu = mu1[pos], size = th1,
+      lower.tail = FALSE, log.p = TRUE
+    )
+    for (u in 0L:(max_m - 1L)) {
+      act <- y_min > u
+      if (any(act)) {
+        lp_mat[act, u + 2L] <-
+          stats::dnbinom(u, mu = mu1[act], size = th1, log = TRUE) +
+          stats::pnbinom(
+            y_min[act] - u - 1L, mu = mu2[act], size = th2,
+            lower.tail = FALSE, log.p = TRUE
+          )
+      }
+    }
+  }
+  out <- numeric(n)
+  if (any(pos)) {
+    sub <- lp_mat[pos, , drop = FALSE]
+    mx <- sub[, 1L]
+    for (cc in 2L:ncol(sub)) mx <- pmax(mx, sub[, cc])
+    out[pos] <- ifelse(is.finite(mx), mx + log(rowSums(exp(sub - mx))), -Inf)
+  }
+  out
+}
+
+.vead044_two_channel_unpack <- function(par,
+                                        l_core = c(PV1 = 270, PV2 = 270, PV3 = 267),
+                                        l_nag = c(PV1 = 28, PV2 = 30, PV3 = 31),
+                                        serotype_kappa_i = TRUE) {
+  # Layout (18 parameters when serotype_kappa_i = TRUE; 16 when FALSE):
+  #   Core (10 or 8):
+  #     1..3: log_alpha_core (PV1, PV2, PV3)
+  #     4:    log_tau_rev (shared early reversion timescale)
+  #     5:    log_omega_0_core
+  #     6..8 (or 6): u_ki_core (PV1, PV2, PV3) [or single u_ki_core]
+  #     9 (or 7): log_delta_kappa_core
+  #     10 (or 8): log_theta_core
+  #   N-Ag (10):
+  #     log_alpha_nag_i (PV1, PV2, PV3)
+  #     delta_nag_c (PV1, PV2, PV3)  [class-C early adaptive burst log-multiplier]
+  #     log_omega_0_nag
+  #     u_ki_nag (shared across serotypes, physically bounded by mean(L_nag))
+  #     log_delta_kappa_nag
+  #     log_theta_nag
+  idx <- 1L
+  alpha_core <- c(PV1 = exp(par[[idx]]), PV2 = exp(par[[idx + 1L]]), PV3 = exp(par[[idx + 2L]]))
+  idx <- idx + 3L
+  tau_rev <- exp(par[[idx]]); idx <- idx + 1L
+  omega_0_core <- exp(par[[idx]]); idx <- idx + 1L
+
+  if (serotype_kappa_i) {
+    u_ki_core <- c(PV1 = par[[idx]], PV2 = par[[idx + 1L]], PV3 = par[[idx + 2L]])
+    idx <- idx + 3L
+    p_perm_i_core <- stats::plogis(-u_ki_core)
+    m_i_core <- l_core[c("PV1", "PV2", "PV3")] * p_perm_i_core
+    kappa_i_core <- omega_0_core / m_i_core
+  } else {
+    u_ki_core <- par[[idx]]; idx <- idx + 1L
+    p_perm_i_core <- stats::plogis(-u_ki_core)
+    m_i_core <- l_core[c("PV1", "PV2", "PV3")] * p_perm_i_core
+    kappa_i_core <- omega_0_core / m_i_core
+  }
+  delta_kappa_core <- exp(par[[idx]]); idx <- idx + 1L
+  kappa_c_core <- kappa_i_core + delta_kappa_core
+  m_c_core <- omega_0_core / kappa_c_core
+  theta_core <- exp(pmin(pmax(par[[idx]], -8), 10)); idx <- idx + 1L
+
+  alpha_nag_i <- c(PV1 = exp(par[[idx]]), PV2 = exp(par[[idx + 1L]]), PV3 = exp(par[[idx + 2L]]))
+  idx <- idx + 3L
+  delta_nag <- c(PV1 = par[[idx]], PV2 = par[[idx + 1L]], PV3 = par[[idx + 2L]])
+  idx <- idx + 3L
+  alpha_nag_c <- alpha_nag_i * exp(delta_nag)
+  omega_0_nag <- exp(par[[idx]]); idx <- idx + 1L
+  u_ki_nag <- par[[idx]]; idx <- idx + 1L
+  p_perm_i_nag <- stats::plogis(-u_ki_nag)
+  l_nag_mean <- mean(l_nag)
+  m_i_nag <- l_nag_mean * p_perm_i_nag
+  kappa_i_nag <- omega_0_nag / m_i_nag
+  delta_kappa_nag <- exp(par[[idx]]); idx <- idx + 1L
+  kappa_c_nag <- kappa_i_nag + delta_kappa_nag
+  m_c_nag <- omega_0_nag / kappa_c_nag
+  theta_nag <- exp(pmin(pmax(par[[idx]], -8), 10))
+
+  list(
+    trajectory_form = "unified_saturating_two_channel",
+    serotype_kappa_i = serotype_kappa_i,
+    l_core = l_core,
+    l_nag = l_nag,
+    tau = tau_rev,
+    # Core parameters
+    alpha_core = alpha_core,
+    omega_0_core = omega_0_core,
+    u_ki_core = u_ki_core,
+    p_perm_i_core = p_perm_i_core,
+    kappa_i_core = kappa_i_core,
+    delta_kappa_core = delta_kappa_core,
+    kappa_c_core = kappa_c_core,
+    m_i_core = m_i_core,
+    m_c_core = m_c_core,
+    theta_core = theta_core,
+    # N-Ag parameters
+    alpha_nag_i = alpha_nag_i,
+    delta_nag = delta_nag,
+    alpha_nag_c = alpha_nag_c,
+    omega_0_nag = omega_0_nag,
+    u_ki_nag = u_ki_nag,
+    p_perm_i_nag = p_perm_i_nag,
+    kappa_i_nag = kappa_i_nag,
+    delta_kappa_nag = delta_kappa_nag,
+    kappa_c_nag = kappa_c_nag,
+    m_i_nag = m_i_nag,
+    m_c_nag = m_c_nag,
+    theta_nag = theta_nag
+  )
+}
+
+.vead044_two_channel_means <- function(p, d_s, virus_type, core_exposure, nag_exposure, ds_buffer = 0.5) {
+  d_s_pos <- pmax(as.numeric(d_s), 0)
+  t_s <- d_s_pos + ds_buffer
+  vt_chr <- as.character(virus_type)
+  ef_core <- pmax(as.numeric(core_exposure), 1e-4)
+  ef_nag <- pmax(as.numeric(nag_exposure), 1e-4)
+
+  rev_ramp <- 1 - exp(-t_s / p$tau)
+  # Smooth origin-preserving gate for class-differential N-Ag burst: 0 at d_s = 0 -> 1 for d_s >= 3
+  adapt_gate <- 1 - exp(-d_s_pos / p$tau)
+
+  # Core channel (strictly ordered: mu_c_core < mu_i_core for all t_s > 0)
+  ac <- unname(p$alpha_core[vt_chr]) * rev_ramp
+  kc_core <- unname(p$kappa_c_core[vt_chr])
+  ki_core <- unname(p$kappa_i_core[vt_chr])
+  mu_c_core <- pmax(ef_core * (ac + p$omega_0_core * .phi_sat(kc_core, t_s)), 1e-6)
+  mu_i_core <- pmax(ef_core * (ac + p$omega_0_core * .phi_sat(ki_core, t_s)), 1e-6)
+
+  # N-Ag channel (accommodates serotype-specific early transmission adaptation cleanly)
+  an_i <- unname(p$alpha_nag_i[vt_chr]) * rev_ramp
+  dn_s <- unname(p$delta_nag[vt_chr])
+  an_c <- an_i * exp(dn_s * adapt_gate)
+  mu_c_nag <- pmax(ef_nag * (an_c + p$omega_0_nag * .phi_sat(p$kappa_c_nag, t_s)), 1e-6)
+  mu_i_nag <- pmax(ef_nag * (an_i + p$omega_0_nag * .phi_sat(p$kappa_i_nag, t_s)), 1e-6)
+
+  list(
+    mu_c_core = mu_c_core,
+    mu_i_core = mu_i_core,
+    mu_c_nag = mu_c_nag,
+    mu_i_nag = mu_i_nag,
+    mu_c_bg = mu_c_core + mu_c_nag,
+    mu_i_bg = mu_i_core + mu_i_nag
+  )
+}
+
+.nb_two_channel_llr_from_params <- function(p, y_core, y_nag, d_s, virus_type,
+                                            core_exposure, nag_exposure,
+                                            ds_buffer = 0.5, score_channels = c("both", "core_only")) {
+  score_channels <- match.arg(score_channels)
+  m <- .vead044_two_channel_means(p, d_s, virus_type, core_exposure, nag_exposure, ds_buffer = ds_buffer)
+  th_c <- p$theta_core
+  llr_core <- y_core * log((m$mu_c_core * (th_c + m$mu_i_core)) / (m$mu_i_core * (th_c + m$mu_c_core))) +
+    th_c * log((th_c + m$mu_i_core) / (th_c + m$mu_c_core))
+
+  th_n <- p$theta_nag
+  llr_nag <- y_nag * log((m$mu_c_nag * (th_n + m$mu_i_nag)) / (m$mu_i_nag * (th_n + m$mu_c_nag))) +
+    th_n * log((th_n + m$mu_i_nag) / (th_n + m$mu_c_nag))
+
+  llr_tot <- if (score_channels == "both") llr_core + llr_nag else llr_core
+  list(llr = llr_tot, llr_core = llr_core, llr_nag = llr_nag)
+}
+
+fit_vead044_nb_two_channel <- function(train_df,
+                                       serotype_kappa_i = TRUE,
+                                       use_vdpv_truncation = TRUE,
+                                       score_channels = c("both", "core_only"),
+                                       ds_buffer = 0.5,
+                                       serotype_shrink_sd = 0.75,
+                                       kappa_shrink_sd = 1.25,
+                                       delta_nag_shrink_sd = 0.75,
+                                       use_balanced_weights = TRUE) {
+  score_channels <- match.arg(score_channels)
+  df <- train_df |>
+    filter(!is.na(y), !is.na(core_nonsynonymous_codons), !is.na(nag_nonsynonymous_codons), !is.na(d_s))
+  y_core <- as.integer(round(as.numeric(df$core_nonsynonymous_codons)))
+  y_nag <- as.integer(round(as.numeric(df$nag_nonsynonymous_codons)))
+  yc_uniq <- sort(unique(y_core)); yc_map <- match(y_core, yc_uniq); lgamma_yc1 <- lgamma(y_core + 1)
+  yn_uniq <- sort(unique(y_nag)); yn_map <- match(y_nag, yn_uniq); lgamma_yn1 <- lgamma(y_nag + 1)
+
+  is_c <- as.integer(df$y) == 1L
+  d_s_pos <- pmax(as.numeric(df$d_s), 0)
+  t_s <- d_s_pos + ds_buffer
+  vt_idx <- match(as.character(df$virus_type), c("PV1", "PV2", "PV3"))
+  ef_core <- pmax(as.numeric(df$core_exposure), 1e-4)
+  ef_nag <- pmax(as.numeric(df$nag_exposure), 1e-4)
+  l_core <- .infer_compartment_lmax(df, "core")
+  l_nag <- .infer_compartment_lmax(df, "nag")
+
+  if (use_vdpv_truncation && "y_min_bg" %in% names(df)) {
+    y_min_vec <- as.integer(pmax(df$y_min_bg, 0L))
+    y_min_vec <- pmin(y_min_vec, y_core + y_nag)
+    trunc_idx <- which(y_min_vec > 0L)
+    y_min_pos <- y_min_vec[trunc_idx]
+  } else {
+    trunc_idx <- integer(0L)
+    y_min_pos <- integer(0L)
+  }
+
+  w <- if (use_balanced_weights) {
+    compute_balanced_cluster_weights(df, base_weight_col = "w_cluster_epoch")
+  } else {
+    df$w_cluster_epoch
+  }
+
+  init_core <- c(
+    log_alpha_core_pv1 = log(1.0),
+    log_alpha_core_pv2 = log(0.7),
+    log_alpha_core_pv3 = log(1.3),
+    log_tau_rev = log(1.5),
+    log_omega_0_core = log(0.18)
+  )
+  init_ki <- if (serotype_kappa_i) {
+    c(u_ki_core_pv1 = 1.5, u_ki_core_pv2 = 0.0, u_ki_core_pv3 = 0.5)
+  } else {
+    c(u_ki_core = 0.5)
+  }
+  init_par <- c(
+    init_core,
+    init_ki,
+    log_delta_kappa_core = log(0.06),
+    log_theta_core = log(12.0),
+    log_alpha_nag_pv1 = log(0.6),
+    log_alpha_nag_pv2 = log(0.2),
+    log_alpha_nag_pv3 = log(0.6),
+    delta_nag_pv1 = 0.0,
+    delta_nag_pv2 = 0.0,
+    delta_nag_pv3 = 0.8,
+    log_omega_0_nag = log(0.05),
+    u_ki_nag = 0.5,
+    log_delta_kappa_nag = log(0.05),
+    log_theta_nag = log(6.0)
+  )
+
+  neg_log_post <- function(par) {
+    p <- .vead044_two_channel_unpack(
+      par, l_core = l_core, l_nag = l_nag, serotype_kappa_i = serotype_kappa_i
+    )
+    rev_ramp <- 1 - exp(-t_s / p$tau)
+    adapt_gate <- 1 - exp(-d_s_pos / p$tau)
+
+    # Core channel means
+    ac <- unname(p$alpha_core)[vt_idx] * rev_ramp
+    kc_c <- unname(p$kappa_c_core)[vt_idx]
+    ki_c <- unname(p$kappa_i_core)[vt_idx]
+    mu_core_obs <- pmax(
+      ef_core * (ac + p$omega_0_core * ifelse(is_c, .phi_sat(kc_c, t_s), .phi_sat(ki_c, t_s))),
+      1e-6
+    )
+
+    # N-Ag channel means
+    an_i <- unname(p$alpha_nag_i)[vt_idx] * rev_ramp
+    dn_s <- unname(p$delta_nag)[vt_idx]
+    an_obs <- ifelse(is_c, an_i * exp(dn_s * adapt_gate), an_i)
+    mu_nag_obs <- pmax(
+      ef_nag * (an_obs + p$omega_0_nag * ifelse(is_c, .phi_sat(p$kappa_c_nag, t_s), .phi_sat(p$kappa_i_nag, t_s))),
+      1e-6
+    )
+
+    th_c <- p$theta_core
+    lg_c <- (lgamma(yc_uniq + th_c) - lgamma(th_c))[yc_map] - lgamma_yc1
+    ll_c <- lg_c + th_c * log(th_c / (th_c + mu_core_obs)) + y_core * log(mu_core_obs / (th_c + mu_core_obs))
+
+    th_n <- p$theta_nag
+    lg_n <- (lgamma(yn_uniq + th_n) - lgamma(th_n))[yn_map] - lgamma_yn1
+    ll_n <- lg_n + th_n * log(th_n / (th_n + mu_nag_obs)) + y_nag * log(mu_nag_obs / (th_n + mu_nag_obs))
+
+    ll <- ll_c + ll_n
+    if (length(trunc_idx) > 0L) {
+      log_p_ge <- .log_p_sum_nb_ge(
+        y_min_pos,
+        mu_core_obs[trunc_idx], th_c,
+        mu_nag_obs[trunc_idx], th_n
+      )
+      ll[trunc_idx] <- ll[trunc_idx] - log_p_ge
+    }
+    if (any(!is.finite(ll))) return(1e12)
+
+    # Hierarchical biological priors
+    la_c <- log(p$alpha_core); mean_lac <- mean(la_c)
+    la_n <- log(p$alpha_nag_i); mean_lan <- mean(la_n)
+    pen <-
+      0.5 * ((mean_lac - log(1.0)) / 1.5)^2 +
+      0.5 * sum((la_c - mean_lac)^2) / (serotype_shrink_sd^2) +
+      0.5 * ((log(p$tau) - log(2.5)) / 1.0)^2 +
+      0.5 * ((log(p$omega_0_core) - log(0.18)) / 1.2)^2 +
+      0.5 * ((log(p$delta_kappa_core) - log(0.05)) / 1.5)^2 +
+      0.5 * ((log(p$theta_core) - log(8.0)) / 1.2)^2 +
+      0.5 * ((mean_lan - log(0.4)) / 1.5)^2 +
+      0.5 * sum((la_n - mean_lan)^2) / (serotype_shrink_sd^2) +
+      # Zero-centered shrinkage on N-Ag early transmission-adaptation burst:
+      # shrinks PV1/PV2 cleanly to ~0 while accommodating strong PV3 N-Ag3a signal
+      0.5 * sum(p$delta_nag^2) / (delta_nag_shrink_sd^2) +
+      0.5 * ((log(p$omega_0_nag) - log(0.05)) / 1.2)^2 +
+      0.5 * (p$kappa_i_nag / 0.15)^2 +
+      1e-3 * (p$u_ki_nag^2) +
+      0.5 * ((log(p$delta_kappa_nag) - log(0.05)) / 1.5)^2 +
+      0.5 * ((log(p$theta_nag) - log(5.0)) / 1.2)^2
+
+    if (serotype_kappa_i) {
+      log_ki_vec <- log(p$kappa_i_core)
+      mean_lki <- mean(log_ki_vec)
+      pen <- pen +
+        0.5 * sum((log_ki_vec - mean_lki)^2) / (kappa_shrink_sd^2) +
+        0.5 * (mean(p$kappa_i_core) / 0.10)^2 +
+        1e-3 * sum(p$u_ki_core^2)
+    } else {
+      pen <- pen +
+        0.5 * (mean(p$kappa_i_core) / 0.10)^2 +
+        1e-3 * (p$u_ki_core^2)
+    }
+
+    -sum(w * ll) + pen
+  }
+
+  opt <- stats::optim(
+    par = init_par,
+    fn = neg_log_post,
+    method = "BFGS",
+    hessian = TRUE,
+    control = list(maxit = 600, reltol = 1e-8)
+  )
+
+  vcov_par <- tryCatch({
+    H <- 0.5 * (opt$hessian + t(opt$hessian))
+    eig <- eigen(H, symmetric = TRUE)
+    vals <- pmax(eig$values, 1e-4)
+    eig$vectors %*% diag(1 / vals, nrow = length(vals)) %*% t(eig$vectors)
+  }, error = function(e) diag(0.05^2, length(opt$par)))
+
+  list(
+    par = opt$par,
+    vcov = vcov_par,
+    params = .vead044_two_channel_unpack(
+      opt$par, l_core = l_core, l_nag = l_nag, serotype_kappa_i = serotype_kappa_i
+    ),
+    convergence = opt$convergence,
+    objective = opt$value,
+    trajectory_form = "unified_saturating_two_channel",
+    shared_dispersion = TRUE,
+    serotype_kappa_i = serotype_kappa_i,
+    use_vdpv_truncation = use_vdpv_truncation,
+    score_channels = score_channels,
+    l_core = l_core,
+    l_nag = l_nag,
+    ds_buffer = ds_buffer,
+    n_train_clusters = nrow(distinct(df, lineage_group_id, y)),
+    n_truncated_rows = length(trunc_idx)
+  )
+}
+
+predict_vead044_nb_two_channel <- function(fit_obj, newdata) {
+  y_core <- as.numeric(newdata$core_nonsynonymous_codons)
+  y_nag <- as.numeric(newdata$nag_nonsynonymous_codons)
+  d_s <- as.numeric(newdata$d_s)
+  vt <- as.character(newdata$virus_type)
+  ef_core <- if ("core_exposure" %in% names(newdata)) as.numeric(newdata$core_exposure) else rep(1.0, nrow(newdata))
+  ef_nag <- if ("nag_exposure" %in% names(newdata)) as.numeric(newdata$nag_exposure) else rep(1.0, nrow(newdata))
+  sc <- fit_obj$score_channels %||% "both"
+
+  # Prediction ALWAYS uses the untruncated generative LLR (smooth below & above T_s)
+  res <- .nb_two_channel_llr_from_params(
+    fit_obj$params, y_core, y_nag, d_s, vt, ef_core, ef_nag,
+    ds_buffer = fit_obj$ds_buffer, score_channels = sc
+  )
+
+  # Finite-difference joint Delta-method SE
+  k_par <- length(fit_obj$par)
+  J <- matrix(0, nrow = nrow(newdata), ncol = k_par)
+  eps_fd <- 1e-4
+  for (j in seq_len(k_par)) {
+    p_plus <- fit_obj$par; p_plus[[j]] <- p_plus[[j]] + eps_fd
+    p_minus <- fit_obj$par; p_minus[[j]] <- p_minus[[j]] - eps_fd
+    u_plus <- .vead044_two_channel_unpack(p_plus, fit_obj$l_core, fit_obj$l_nag, fit_obj$serotype_kappa_i)
+    u_minus <- .vead044_two_channel_unpack(p_minus, fit_obj$l_core, fit_obj$l_nag, fit_obj$serotype_kappa_i)
+    l_plus <- .nb_two_channel_llr_from_params(u_plus, y_core, y_nag, d_s, vt, ef_core, ef_nag, fit_obj$ds_buffer, sc)$llr
+    l_minus <- .nb_two_channel_llr_from_params(u_minus, y_core, y_nag, d_s, vt, ef_core, ef_nag, fit_obj$ds_buffer, sc)$llr
+    J[, j] <- (l_plus - l_minus) / (2 * eps_fd)
+  }
+  var_llr <- rowSums((J %*% fit_obj$vcov) * J)
+  llr_se <- sqrt(pmax(var_llr, 0))
+
+  format_llr_predictions(res$llr, llr_se, newdata) |>
+    mutate(
+      llr_core = pmin(pmax(as.numeric(res$llr_core), -25), 25),
+      llr_nag = pmin(pmax(as.numeric(res$llr_nag), -25), 25)
+    )
 }
 
 # --- 3. True Hierarchical Mixed-Effects Poisson-Lognormal (lme4::glmer) ------
@@ -760,9 +1312,54 @@ build_v2_model_specs <- function() {
           tr, trajectory_form = "unified_saturating",
           shared_dispersion = TRUE, allow_serotype_offsets = TRUE,
           allow_ivdpv_early_shift = FALSE, include_neutral_drift = FALSE,
-          include_gatekeeper_factor = FALSE
+          serotype_kappa_i = FALSE, use_vdpv_truncation = FALSE,
+          outcome_compartment = "bg", include_gatekeeper_factor = FALSE
         ),
         predict = predict_vead044_nb
+      ),
+      gen_vead044_nb_trunc = list(
+        fit = function(tr) fit_vead044_nb(
+          tr, trajectory_form = "unified_saturating",
+          shared_dispersion = TRUE, allow_serotype_offsets = TRUE,
+          allow_ivdpv_early_shift = FALSE, include_neutral_drift = FALSE,
+          serotype_kappa_i = FALSE, use_vdpv_truncation = TRUE,
+          outcome_compartment = "bg", include_gatekeeper_factor = FALSE
+        ),
+        predict = predict_vead044_nb
+      ),
+      gen_vead044_nb_trunc_serokappa = list(
+        fit = function(tr) fit_vead044_nb(
+          tr, trajectory_form = "unified_saturating",
+          shared_dispersion = TRUE, allow_serotype_offsets = TRUE,
+          allow_ivdpv_early_shift = FALSE, include_neutral_drift = FALSE,
+          serotype_kappa_i = TRUE, use_vdpv_truncation = TRUE,
+          outcome_compartment = "bg", include_gatekeeper_factor = FALSE
+        ),
+        predict = predict_vead044_nb
+      ),
+      gen_vead044_nb_core = list(
+        fit = function(tr) fit_vead044_nb(
+          tr, trajectory_form = "unified_saturating",
+          shared_dispersion = TRUE, allow_serotype_offsets = TRUE,
+          allow_ivdpv_early_shift = FALSE, include_neutral_drift = FALSE,
+          serotype_kappa_i = TRUE, use_vdpv_truncation = TRUE,
+          outcome_compartment = "core", include_gatekeeper_factor = FALSE
+        ),
+        predict = predict_vead044_nb
+      ),
+      gen_vead044_nb_core_nag = list(
+        fit = function(tr) fit_vead044_nb_two_channel(
+          tr, serotype_kappa_i = TRUE, use_vdpv_truncation = TRUE,
+          score_channels = "both"
+        ),
+        predict = predict_vead044_nb_two_channel
+      ),
+      gen_vead044_nb_core_nag_coreonly = list(
+        fit = function(tr) fit_vead044_nb_two_channel(
+          tr, serotype_kappa_i = TRUE, use_vdpv_truncation = TRUE,
+          score_channels = "core_only"
+        ),
+        predict = predict_vead044_nb_two_channel
       ),
       gen_vead044_nb_unified_drift = list(
         fit = function(tr) fit_vead044_nb(

@@ -115,6 +115,11 @@ prepare_v2_reference_table <- function(meta,
       reference_dir = reference_dir
     )
   }
+  msa_map <- validate_vp1_msa_codon_map(
+    project_dir = project_dir,
+    data_dir = data_dir,
+    reference_dir = reference_dir
+  )
 
   div_cols <- c(
     "comparable_nt", "comparable_codons", "indel_codons", "indel_events",
@@ -122,8 +127,13 @@ prepare_v2_reference_table <- function(meta,
     "synonymous_codons", "nonsynonymous_sub_codons", "nonsynonymous_codons",
     "gk_total_codons", "gk_assessable_codons", "gk_nonsynonymous_codons",
     "bg_total_codons", "bg_assessable_codons", "bg_nonsynonymous_codons",
-    "bg_exposure", "nt_substitutions", "nt_diff", "d_n", "d_s",
-    "d_n_gk", "d_n_bg", "d_total", "d_n_rate", "d_s_rate"
+    "bg_exposure", "nag_total_codons", "nag_assessable_codons",
+    "nag_nonsynonymous_codons", "nag_exposure", "core_total_codons",
+    "core_assessable_codons", "core_nonsynonymous_codons", "core_exposure",
+    "syn_nt_diffs", "gk_nt_diffs", "bg_nt_diffs", "nag_nt_diffs", "core_nt_diffs",
+    "nt_substitutions", "nt_diff", "d_n", "d_s",
+    "d_n_gk", "d_n_bg", "d_n_nag", "d_n_core", "d_total", "d_n_rate", "d_s_rate",
+    "vdpv_nt_thresh", "is_epi_subthreshold", "y_min_bg", "y_min_core"
   )
 
   base_meta <- meta |>
@@ -144,8 +154,18 @@ prepare_v2_reference_table <- function(meta,
       project_dir = project_dir,
       reference_dir = reference_dir
     )
+    nag_codons <- vp1_nag_codons(
+      serotype = vt,
+      msa_map = msa_map,
+      project_dir = project_dir,
+      reference_dir = reference_dir
+    )
     q_seqs <- seqs[sub$accession]
-    div_tbl <- codon_divergence_table(ref_nt, q_seqs, gatekeeper_codons = gk_codons)
+    div_tbl <- codon_divergence_table(
+      ref_nt, q_seqs,
+      gatekeeper_codons = gk_codons,
+      nag_codons = nag_codons
+    )
 
     # Exact aligned VP1 string ID within serotype (detects exact duplicates cleanly)
     vp1_str <- unname(q_seqs)
@@ -172,12 +192,34 @@ prepare_v2_reference_table <- function(meta,
         right = TRUE
       ),
       ds_epoch = as.integer(floor(pmax(d_s, 0) / 5)),
+      # Exact GPEI VDPV-definition left-truncation floors for the observation model:
+      #   - Rows admitted via epidemiological linkage below the GPEI nt cutoff
+      #     (syn_nt_diffs + gk_nt_diffs + bg_nt_diffs < T_s) are uncensored (y_min = 0).
+      #   - Rows clearing the GPEI VDPV threshold carry the exact minimum background
+      #     (or core) nonsynonymous codon count required to clear T_s given observed
+      #     synonymous, gatekeeper, and multi-nt extra differences.
+      vdpv_nt_thresh = unname(vdpv_nt_threshold[as.character(virus_type)]),
+      .obs_nt_sum = syn_nt_diffs + gk_nt_diffs + bg_nt_diffs,
+      is_epi_subthreshold = !is.na(.obs_nt_sum) & (.obs_nt_sum < vdpv_nt_thresh),
+      .bg_extra_nt = pmax(bg_nt_diffs - bg_nonsynonymous_codons, 0L),
+      .core_extra_nt = pmax(core_nt_diffs - core_nonsynonymous_codons, 0L),
+      y_min_bg = if_else(
+        is_epi_subthreshold,
+        0L,
+        pmax(0L, as.integer(vdpv_nt_thresh - syn_nt_diffs - gk_nt_diffs - .bg_extra_nt))
+      ),
+      y_min_core = if_else(
+        is_epi_subthreshold,
+        0L,
+        pmax(0L, as.integer(vdpv_nt_thresh - syn_nt_diffs - gk_nt_diffs - nag_nt_diffs - .core_extra_nt))
+      ),
       y = case_when(
         as.character(classifier_class) == "cVDPV" ~ 1L,
         as.character(classifier_class) == "iVDPV" ~ 0L,
         TRUE ~ NA_integer_
       )
-    )
+    ) |>
+    select(-.obs_nt_sum, -.bg_extra_nt, -.core_extra_nt)
 }
 
 # --- 2. Pluggable lineage / patient grouping interface -----------------------
@@ -597,7 +639,8 @@ balanced_proper_scores <- function(y_bin, p_hat, w = NULL, eps = 1e-6) {
 run_loco_cv <- function(training_df,
                         model_specs,
                         group_col = "lineage_group_id",
-                        deduplicate_tech_reps = TRUE) {
+                        deduplicate_tech_reps = TRUE,
+                        n_cores = NULL) {
   df <- training_df |> filter(!is.na(y))
   if (deduplicate_tech_reps && "is_technical_replicate" %in% names(df)) {
     df <- df |> filter(!is_technical_replicate)
@@ -609,28 +652,21 @@ run_loco_cv <- function(training_df,
     stop("model_specs must be a named list of list(fit = ..., predict = ...)")
   }
 
-  # Pre-allocate per-model prediction lists indexed by row
-  res_list <- map(model_names, function(m_name) {
-    tibble(
-      row_id = seq_len(nrow(df)),
-      model = m_name,
-      llr = NA_real_,
-      llr_se = NA_real_,
-      llr_lo = NA_real_,
-      llr_hi = NA_real_,
-      p_balanced = NA_real_,
-      p_lo = NA_real_,
-      p_hi = NA_real_,
-      support_flag = NA_character_
-    )
-  }) |> set_names(model_names)
+  if (is.null(n_cores)) {
+    n_cores <- if (.Platform$OS.type == "unix") {
+      min(8L, max(1L, parallel::detectCores(logical = FALSE) - 1L))
+    } else {
+      1L
+    }
+  }
+  n_cores <- max(1L, as.integer(n_cores))
 
-  for (g in groups) {
+  run_one_fold <- function(g) {
     te_idx <- which(df[[group_col]] == g)
     tr_fold <- df[-te_idx, , drop = FALSE]
     te_fold <- df[te_idx, , drop = FALSE]
 
-    for (m_name in model_names) {
+    map_dfr(model_names, function(m_name) {
       spec <- model_specs[[m_name]]
       pred <- tryCatch({
         fit_obj <- spec$fit(tr_fold)
@@ -647,12 +683,15 @@ run_loco_cv <- function(training_df,
           support_flag = rep(paste0("error:", conditionMessage(e)), nrow(te_fold))
         )
       })
-      for (col in c("llr", "llr_se", "llr_lo", "llr_hi", "p_balanced", "p_lo", "p_hi", "support_flag")) {
-        if (col %in% names(pred)) {
-          res_list[[m_name]][[col]][te_idx] <- pred[[col]]
-        }
-      }
-    }
+      pred |>
+        mutate(row_id = te_idx, model = m_name, .before = 1L)
+    })
+  }
+
+  fold_results <- if (n_cores > 1L && length(groups) > 1L) {
+    parallel::mclapply(groups, run_one_fold, mc.cores = n_cores)
+  } else {
+    lapply(groups, run_one_fold)
   }
 
   meta_cols <- df |>
@@ -663,11 +702,18 @@ run_loco_cv <- function(training_df,
       reference_title, isolate_name, aligned_vp1_id,
       d_n, d_s, d_n_gk, d_n_bg, d_total, nt_diff, ds_bin, ds_epoch,
       gk_nonsynonymous_codons, bg_nonsynonymous_codons, bg_exposure,
+      any_of(c(
+        "d_n_nag", "d_n_core",
+        "nag_nonsynonymous_codons", "nag_exposure",
+        "core_nonsynonymous_codons", "core_exposure",
+        "is_epi_subthreshold", "y_min_bg", "y_min_core"
+      )),
       lineage_group_id, specimen_group_id, grouping_source,
       w_cluster_flat, w_cluster_epoch
     )
 
-  bind_rows(res_list) |>
+  bind_rows(fold_results) |>
+    arrange(match(model, model_names), row_id) |>
     left_join(meta_cols, by = "row_id")
 }
 
@@ -867,24 +913,31 @@ evaluate_cv_predictions <- function(cv_preds) {
 audit_extrapolation_grid <- function(full_fits, model_specs, gatekeeper_tier = "primary",
                                      project_dir = getwd()) {
   gk_cat <- if (gatekeeper_tier == "none") NULL else read_vp1_gatekeeper_sites(project_dir = project_dir)
+  msa_map <- read_vp1_msa_codon_map(project_dir = project_dir)
   serotypes <- c("PV1", "PV2", "PV3")
   gk_counts <- vapply(serotypes, function(vt) {
     length(vp1_gatekeeper_codons(vt, tier = gatekeeper_tier, catalog = gk_cat, project_dir = project_dir))
+  }, integer(1L))
+  nag_counts <- vapply(serotypes, function(vt) {
+    gks <- vp1_gatekeeper_codons(vt, tier = gatekeeper_tier, catalog = gk_cat, project_dir = project_dir)
+    length(setdiff(vp1_nag_codons(vt, msa_map = msa_map, project_dir = project_dir), gks))
   }, integer(1L))
   vp1_cods <- unname(vp1_nt_length[serotypes]) %/% 3L
 
   probes <- map_dfr(seq_along(serotypes), function(i) {
     vt <- serotypes[[i]]
     gk_tot <- gk_counts[[i]]
+    nag_tot <- nag_counts[[i]]
     bg_tot <- vp1_cods[[i]] - gk_tot
+    core_tot <- bg_tot - nag_tot
     tribble(
-      ~scenario,                 ~d_s, ~bg_nonsyn, ~gk_nonsyn,
-      "origin_sabin",               0,          0,          0,
-      "early_sabin_reverted",       5,          1,     gk_tot,
-      "silent_circ_ds85_low_bg",   85,          2,     gk_tot,
-      "silent_circ_ds100_mod_bg", 100,          4,     gk_tot,
-      "chronic_ivdpv_ds80",        80,         20,     gk_tot,
-      "chronic_ivdpv_ds100",      100,         24,     gk_tot
+      ~scenario,                 ~d_s, ~bg_nonsyn, ~nag_nonsyn, ~gk_nonsyn,
+      "origin_sabin",               0,          0,           0,          0,
+      "early_sabin_reverted",       5,          1,           0,     gk_tot,
+      "silent_circ_ds85_low_bg",   85,          2,           0,     gk_tot,
+      "silent_circ_ds100_mod_bg", 100,          4,           1,     gk_tot,
+      "chronic_ivdpv_ds80",        80,         20,           4,     gk_tot,
+      "chronic_ivdpv_ds100",      100,         24,           4,     gk_tot
     ) |>
       mutate(
         virus_type = factor(vt, levels = serotypes),
@@ -895,8 +948,18 @@ audit_extrapolation_grid <- function(full_fits, model_specs, gatekeeper_tier = "
         bg_assessable_codons = bg_tot,
         bg_nonsynonymous_codons = as.integer(bg_nonsyn),
         bg_exposure = 1.0,
+        nag_total_codons = nag_tot,
+        nag_assessable_codons = nag_tot,
+        nag_nonsynonymous_codons = as.integer(nag_nonsyn),
+        nag_exposure = 1.0,
+        core_total_codons = core_tot,
+        core_assessable_codons = core_tot,
+        core_nonsynonymous_codons = as.integer(bg_nonsyn - nag_nonsyn),
+        core_exposure = 1.0,
         d_n_gk = as.numeric(gk_nonsyn),
         d_n_bg = as.numeric(bg_nonsyn),
+        d_n_nag = as.numeric(nag_nonsyn),
+        d_n_core = as.numeric(bg_nonsyn - nag_nonsyn),
         d_n = as.numeric(gk_nonsyn + bg_nonsyn),
         d_total = d_n + d_s
       )

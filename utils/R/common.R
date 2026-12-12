@@ -12,6 +12,10 @@ suppressPackageStartupMessages({
 # scalar global, so PV2/PV3 code paths can never silently inherit PV1 defaults.
 vp1_nt_length <- c(PV1 = 906L, PV2 = 903L, PV3 = 900L)
 sabin_ref_accession <- c(PV1 = "AY184219", PV2 = "AY184220", PV3 = "AY184221")
+# Canonical GPEI VP1 nucleotide divergence thresholds defining VDPVs:
+#   >1% for PV1 (906 nt) & PV3 (900 nt) -> >= 10 nt
+#   >0.6% for PV2 (903 nt)              -> >= 6 nt
+vdpv_nt_threshold <- c(PV1 = 10L, PV2 = 6L, PV3 = 10L)
 
 vp1_nt_length_by_serotype <- function(serotype) {
   if (length(serotype) == 1L) {
@@ -291,6 +295,67 @@ validate_vp1_gatekeeper_catalog <- function(project_dir = getwd(),
   invisible(cat_df)
 }
 
+# POLIO_unified cross-serotype MSA codon map & canonical structural antigenic
+# regions (Hogle et al. 1985; Minor et al. 1986; Page et al. 1988), derived from
+# enterovirus-genbank-curated/final/alignments/POLIO_unified_aln.fasta.gz.
+read_vp1_msa_codon_map <- function(project_dir = getwd(),
+                                   reference_dir = file.path("data", "reference")) {
+  path <- file.path(project_dir, reference_dir, "vp1_msa_codon_map.csv")
+  if (!file.exists(path)) stop("VP1 MSA codon map not found: ", path)
+  readr::read_csv(
+    path,
+    col_types = readr::cols(
+      msa_codon = readr::col_integer(),
+      polio_unified_nt_start = readr::col_integer(),
+      polio_unified_nt_end = readr::col_integer(),
+      structural_region = readr::col_character(),
+      is_nag = readr::col_logical(),
+      pv1_codon = readr::col_integer(),
+      pv1_aa = readr::col_character(),
+      pv2_codon = readr::col_integer(),
+      pv2_aa = readr::col_character(),
+      pv3_codon = readr::col_integer(),
+      pv3_aa = readr::col_character()
+    ),
+    show_col_types = FALSE
+  )
+}
+
+vp1_nag_codons <- function(serotype,
+                           msa_map = NULL,
+                           project_dir = getwd(),
+                           reference_dir = file.path("data", "reference")) {
+  serotype <- match.arg(serotype, c("PV1", "PV2", "PV3"))
+  if (is.null(msa_map)) {
+    msa_map <- read_vp1_msa_codon_map(project_dir = project_dir, reference_dir = reference_dir)
+  }
+  col_name <- paste0(tolower(serotype), "_codon")
+  vals <- msa_map[[col_name]][msa_map$is_nag]
+  sort(unique(as.integer(vals[!is.na(vals)])))
+}
+
+validate_vp1_msa_codon_map <- function(project_dir = getwd(),
+                                       data_dir = file.path("data", "curated"),
+                                       reference_dir = file.path("data", "reference")) {
+  msa_map <- read_vp1_msa_codon_map(project_dir = project_dir, reference_dir = reference_dir)
+  for (vt in c("PV1", "PV2", "PV3")) {
+    ref <- read_sabin_vp1(vt, project_dir = project_dir, data_dir = data_dir)
+    c_col <- paste0(tolower(vt), "_codon")
+    a_col <- paste0(tolower(vt), "_aa")
+    sub <- msa_map[!is.na(msa_map[[c_col]]), , drop = FALSE]
+    expected_n <- unname(vp1_nt_length[[vt]]) %/% 3L
+    if (!identical(as.integer(sub[[c_col]]), seq_len(expected_n))) {
+      stop("MSA codon map indices are not 1..", expected_n, " for ", vt)
+    }
+    ref_aas <- split_chars(ref$aa)
+    if (!identical(as.character(sub[[a_col]]), ref_aas)) {
+      bad <- which(as.character(sub[[a_col]]) != ref_aas)[[1L]]
+      stop("MSA codon map AA mismatch for ", vt, " codon ", bad, ": map=", sub[[a_col]][[bad]], " ref=", ref_aas[[bad]])
+    }
+  }
+  invisible(msa_map)
+}
+
 # Codon-level Hamming divergence against a Sabin-anchored VP1 reference.
 #
 # Semantics match enterovirus-genbank-curated/site/pipeline/divergence.py:
@@ -311,7 +376,9 @@ validate_vp1_gatekeeper_catalog <- function(project_dir = getwd(),
 #     nonsynonymous codons and assessable denominators are also partitioned
 #     disjointly into gatekeeper (`gk_*`, `d_n_gk`) and background (`bg_*`,
 #     `d_n_bg`, `bg_exposure`) components for integer count modeling.
-codon_divergence_stats <- function(ref_nt, query_nt, label = "query", gatekeeper_codons = integer(0L)) {
+codon_divergence_stats <- function(ref_nt, query_nt, label = "query",
+                                   gatekeeper_codons = integer(0L),
+                                   nag_codons = integer(0L)) {
   ref_nt <- chartr("U.", "T-", toupper(ref_nt))
   query_nt <- chartr("U.", "T-", toupper(query_nt))
 
@@ -330,10 +397,23 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query", gatekeeper
   if (length(gk_idx) > 0L && (any(is.na(gk_idx)) || any(gk_idx < 1L | gk_idx > vp1_codons))) {
     stop("gatekeeper_codons must be valid 1-based VP1 codon indices in 1..", vp1_codons)
   }
+  nag_idx <- sort(unique(as.integer(nag_codons)))
+  if (length(nag_idx) > 0L && (any(is.na(nag_idx)) || any(nag_idx < 1L | nag_idx > vp1_codons))) {
+    stop("nag_codons must be valid 1-based VP1 codon indices in 1..", vp1_codons)
+  }
+  # Disjoint 3-way structural partition: gatekeepers take precedence over N-Ag,
+  # so gk + nag_bg + core == vp1_codons and nag_bg + core == bg identically.
   is_gk_codon <- rep(FALSE, vp1_codons)
   if (length(gk_idx) > 0L) is_gk_codon[gk_idx] <- TRUE
+  is_nag_codon <- rep(FALSE, vp1_codons)
+  if (length(nag_idx) > 0L) is_nag_codon[nag_idx] <- TRUE
+  is_nag_bg_codon <- is_nag_codon & !is_gk_codon
+  is_core_codon <- !is_gk_codon & !is_nag_bg_codon
+
   gk_total_codons <- as.integer(sum(is_gk_codon))
   bg_total_codons <- as.integer(vp1_codons - gk_total_codons)
+  nag_total_codons <- as.integer(sum(is_nag_bg_codon))
+  core_total_codons <- as.integer(sum(is_core_codon))
 
   r_chr <- split_chars(ref_nt)
   q_chr <- split_chars(query_nt)
@@ -360,12 +440,27 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query", gatekeeper
       bg_assessable_codons = 0L,
       bg_nonsynonymous_codons = 0L,
       bg_exposure = 0,
+      nag_total_codons = nag_total_codons,
+      nag_assessable_codons = 0L,
+      nag_nonsynonymous_codons = 0L,
+      nag_exposure = 0,
+      core_total_codons = core_total_codons,
+      core_assessable_codons = 0L,
+      core_nonsynonymous_codons = 0L,
+      core_exposure = 0,
+      syn_nt_diffs = 0L,
+      gk_nt_diffs = 0L,
+      bg_nt_diffs = 0L,
+      nag_nt_diffs = 0L,
+      core_nt_diffs = 0L,
       nt_substitutions = 0L,
       nt_diff = NA_real_,
       d_n = NA_real_,
       d_s = NA_real_,
       d_n_gk = NA_real_,
       d_n_bg = NA_real_,
+      d_n_nag = NA_real_,
+      d_n_core = NA_real_,
       d_total = NA_real_,
       d_n_rate = NA_real_,
       d_s_rate = NA_real_
@@ -430,6 +525,24 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query", gatekeeper
   bg_nonsynonymous_codons <- as.integer(sum(nonsyn_codon & !is_gk_codon))
   bg_exposure <- if (bg_total_codons > 0L) bg_assessable_codons / bg_total_codons else 0
 
+  nag_assessable_codons <- as.integer(sum(assessable_codon & is_nag_bg_codon))
+  nag_nonsynonymous_codons <- as.integer(sum(nonsyn_codon & is_nag_bg_codon))
+  nag_exposure <- if (nag_total_codons > 0L) nag_assessable_codons / nag_total_codons else 0
+
+  core_assessable_codons <- as.integer(sum(assessable_codon & is_core_codon))
+  core_nonsynonymous_codons <- as.integer(sum(nonsyn_codon & is_core_codon))
+  core_exposure <- if (core_total_codons > 0L) core_assessable_codons / core_total_codons else 0
+
+  # Per-codon nucleotide difference contributions (1 per deleted codon, 0..3 per
+  # comparable codon) so GPEI VDPV-threshold left-truncation uses exact nt counts.
+  codon_nt_sub_mat <- comp_nt_mat & (q_cod_mat != r_cod_mat)
+  codon_nt_diffs <- as.integer(ifelse(indel_codon, 1L, colSums(codon_nt_sub_mat)))
+  syn_nt_diffs <- as.integer(sum(codon_nt_diffs[syn_codon]))
+  gk_nt_diffs <- as.integer(sum(codon_nt_diffs[nonsyn_codon & is_gk_codon]))
+  bg_nt_diffs <- as.integer(sum(codon_nt_diffs[nonsyn_codon & !is_gk_codon]))
+  nag_nt_diffs <- as.integer(sum(codon_nt_diffs[nonsyn_codon & is_nag_bg_codon]))
+  core_nt_diffs <- as.integer(sum(codon_nt_diffs[nonsyn_codon & is_core_codon]))
+
   comparable_nt_mask <- r_is_base & q_is_base
   comparable_nt <- as.integer(sum(comparable_nt_mask))
   nt_substitutions <- as.integer(sum(comparable_nt_mask & (q_chr != r_chr)))
@@ -463,6 +576,22 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query", gatekeeper
     NA_real_
   }
 
+  d_n_nag <- if (nag_total_codons == 0L) {
+    0
+  } else if (nag_assessable_codons > 0L) {
+    nag_nonsynonymous_codons * (nag_total_codons / nag_assessable_codons)
+  } else {
+    NA_real_
+  }
+
+  d_n_core <- if (core_total_codons == 0L) {
+    0
+  } else if (core_assessable_codons > 0L) {
+    core_nonsynonymous_codons * (core_total_codons / core_assessable_codons)
+  } else {
+    NA_real_
+  }
+
   # Total VP1-equivalent nucleotide difference: unambiguous nt substitutions
   # scaled to comparable span plus 1 event per in-frame deleted codon.
   nt_diff <- if (comparable_nt > 0L) {
@@ -489,12 +618,27 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query", gatekeeper
     bg_assessable_codons = bg_assessable_codons,
     bg_nonsynonymous_codons = bg_nonsynonymous_codons,
     bg_exposure = as.numeric(bg_exposure),
+    nag_total_codons = nag_total_codons,
+    nag_assessable_codons = nag_assessable_codons,
+    nag_nonsynonymous_codons = nag_nonsynonymous_codons,
+    nag_exposure = as.numeric(nag_exposure),
+    core_total_codons = core_total_codons,
+    core_assessable_codons = core_assessable_codons,
+    core_nonsynonymous_codons = core_nonsynonymous_codons,
+    core_exposure = as.numeric(core_exposure),
+    syn_nt_diffs = syn_nt_diffs,
+    gk_nt_diffs = gk_nt_diffs,
+    bg_nt_diffs = bg_nt_diffs,
+    nag_nt_diffs = nag_nt_diffs,
+    core_nt_diffs = core_nt_diffs,
     nt_substitutions = nt_substitutions,
     nt_diff = as.numeric(nt_diff),
     d_n = as.numeric(d_n),
     d_s = as.numeric(d_s),
     d_n_gk = as.numeric(d_n_gk),
     d_n_bg = as.numeric(d_n_bg),
+    d_n_nag = as.numeric(d_n_nag),
+    d_n_core = as.numeric(d_n_core),
     d_total = as.numeric(d_total),
     d_n_rate = as.numeric(d_n_rate),
     d_s_rate = as.numeric(d_s_rate)
@@ -503,13 +647,19 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query", gatekeeper
 
 # Batch codon-level Hamming divergence table for a named character vector of
 # Sabin-anchored VP1 sequences.
-codon_divergence_table <- function(ref_nt, query_seqs, gatekeeper_codons = integer(0L)) {
+codon_divergence_table <- function(ref_nt, query_seqs,
+                                   gatekeeper_codons = integer(0L),
+                                   nag_codons = integer(0L)) {
   ids <- names(query_seqs)
   if (is.null(ids)) stop("query_seqs must be a named character vector")
   map2_dfr(unname(query_seqs), ids, function(seq, id) {
     bind_cols(
       tibble(accession = id),
-      codon_divergence_stats(ref_nt, seq, label = id, gatekeeper_codons = gatekeeper_codons)
+      codon_divergence_stats(
+        ref_nt, seq, label = id,
+        gatekeeper_codons = gatekeeper_codons,
+        nag_codons = nag_codons
+      )
     )
   })
 }
@@ -518,9 +668,12 @@ codon_divergence_table <- function(ref_nt, query_seqs, gatekeeper_codons = integ
 # classifier and any downstream surveillance analyses share the exact same
 # codon-level Hamming + in-frame deletion definitions of d_n, d_s, and nt_diff.
 sequence_stats <- function(sequence, label, sabin_vp1_nt, sabin_vp1_aa = NULL,
-                           gatekeeper_codons = integer(0L)) {
+                           gatekeeper_codons = integer(0L),
+                           nag_codons = integer(0L)) {
   div <- codon_divergence_stats(
-    sabin_vp1_nt, sequence, label = label, gatekeeper_codons = gatekeeper_codons
+    sabin_vp1_nt, sequence, label = label,
+    gatekeeper_codons = gatekeeper_codons,
+    nag_codons = nag_codons
   )
   aa <- translate_vp1_ambiguity_aware(sequence)
   tibble(

@@ -94,24 +94,40 @@ meta <- readRDS(file.path("analyses", "genbank-classifier", "processed_reference
 tr <- art$training_scores
 
 expected_keys <- c(
-  "schema_version", "primary_model_name", "primary_model", "gatekeeper_tier",
-  "gatekeeper_catalog", "grouping_source", "cluster_summary", "training_scores",
-  "loco_overall", "loco_ds_binned", "loco_per_episode", "loco_cvdpv_n",
-  "loco_amish_spillover", "chronological_holdout", "ood_env_vdpv",
-  "extrapolation_audit", "prior_scenarios", "excel_export",
-  "color_map", "classifier_color_map", "source_manifest"
+  "schema_version", "primary_model_name", "primary_model", "baseline_1ch_model",
+  "gatekeeper_tier", "gatekeeper_catalog", "msa_codon_map", "grouping_source",
+  "cluster_summary", "training_scores", "loco_overall", "loco_ds_binned",
+  "loco_per_episode", "loco_cvdpv_n", "loco_amish_spillover",
+  "chronological_holdout", "ood_env_vdpv", "extrapolation_audit",
+  "sabin_like_validation", "site_discovery_1c", "prior_scenarios",
+  "two_channel_params", "excel_export", "color_map", "classifier_color_map",
+  "source_manifest"
 )
 stopifnot(
   all(expected_keys %in% names(art)),
-  identical(art$schema_version, "v2.0"),
-  identical(art$primary_model_name, "gen_vead044_nb_unified"),
+  identical(art$schema_version, "v2.1"),
+  identical(art$primary_model_name, "gen_vead044_nb_core_nag"),
   identical(art$gatekeeper_tier, "primary"),
   identical(art$grouping_source, "curated:vdpv_lineage_group"),
   art$primary_model$convergence == 0L,
-  all(c("llr", "llr_se", "p_balanced", "cVDPVness", "support_flag",
-        "loco_llr", "loco_p_balanced", "relative_fitness_proxy_vead044") %in% names(tr)),
+  all(c("llr", "llr_se", "llr_core", "llr_nag", "p_balanced", "cVDPVness",
+        "support_flag", "loco_llr", "loco_p_balanced",
+        "relative_fitness_proxy_vead044") %in% names(tr)),
   all(c("All", "PV1", "PV2", "PV3") %in% art$loco_overall$scope),
   all(c("gpei_2016_2024_pv1", "gpei_2016_2024_pv2", "gpei_2016_2024_pv3") %in% art$prior_scenarios$scenario)
+)
+
+# Verify PV3 is un-inverted out-of-episode under v2.1 primary model & 1C surfaces N-Ag3a
+pv3_row <- art$loco_overall |> filter(model == "gen_vead044_nb_core_nag", scope == "PV3")
+pv3_nag3a <- art$site_discovery_1c$sites |>
+  filter(virus_type == "PV3", vp1_codon %in% c(287L, 288L, 290L))
+stopifnot(
+  nrow(pv3_row) == 1L,
+  pv3_row$auc_episode > 0.60,
+  pv3_row$cal_slope_episode > 0.50,
+  nrow(pv3_nag3a) == 3L,
+  all(pv3_nag3a$structural_region == "N-Ag3a"),
+  all(pv3_nag3a$gamma_c_vs_i > 0.40)
 )
 
 # Canonical Sabin-parent wild strains must remain wild and marked out_of_scope_wild
@@ -134,30 +150,36 @@ stopifnot(
 # In-frame VP1 deletions are retained and contribute to d_n_bg
 stopifnot(sum(tr$indel_codons > 0L) >= 8L, all(!tr$has_frameshift))
 
-# Prediction works cleanly on new (d_n_bg, d_s) inputs, obeys polarity, and matches Excel export bit-exactly
+# Prediction works cleanly on new (d_n_core, d_n_nag, d_s) inputs, obeys polarity,
+# scores smoothly below the GPEI VDPV threshold, and matches exported parameter parity
 probe <- tibble(
-  virus_type = factor(c("PV2", "PV2", "PV2", "PV1"), levels = c("PV1", "PV2", "PV3")),
-  bg_nonsynonymous_codons = c(1L, 20L, 0L, 2L),
-  d_s = c(30, 80, 0, 85),
-  bg_exposure = c(1.0, 1.0, 1.0, 1.0),
-  gk_assessable_codons = c(1L, 1L, 1L, 4L),
-  gk_nonsynonymous_codons = c(1L, 1L, 0L, 4L)
+  virus_type = factor(c("PV2", "PV2", "PV2", "PV1", "PV2"), levels = c("PV1", "PV2", "PV3")),
+  core_nonsynonymous_codons = c(1L, 16L, 0L, 2L, 0L),
+  nag_nonsynonymous_codons = c(0L, 4L, 0L, 0L, 0L),
+  bg_nonsynonymous_codons = c(1L, 20L, 0L, 2L, 0L),
+  d_s = c(30, 80, 0, 85, 3),
+  core_exposure = c(1.0, 1.0, 1.0, 1.0, 1.0),
+  nag_exposure = c(1.0, 1.0, 1.0, 1.0, 1.0),
+  bg_exposure = c(1.0, 1.0, 1.0, 1.0, 1.0)
 )
-pr <- predict_vead044_nb(art$primary_model, probe)
-xl <- score_from_exported_params(
-  art$excel_export$parameter_table,
+pr <- predict_vead044_nb_two_channel(art$primary_model, probe)
+pt_pred <- score_from_two_channel_params(
+  art$two_channel_params,
   serotype = probe$virus_type,
-  bg_nonsyn = probe$bg_nonsynonymous_codons,
+  core_nonsyn = probe$core_nonsynonymous_codons,
+  nag_nonsyn = probe$nag_nonsynonymous_codons,
   d_s = probe$d_s,
-  bg_exposure = probe$bg_exposure
+  core_exposure = probe$core_exposure,
+  nag_exposure = probe$nag_exposure
 )
 stopifnot(
-  pr$p_balanced[[1L]] > 0.70,   # PV2 low d_n_bg at d_s=30 -> cVDPV-like
-  pr$p_balanced[[2L]] < 0.05,   # PV2 high d_n_bg at d_s=80 -> iVDPV-like
+  pr$p_balanced[[1L]] > 0.70,   # PV2 low d_n_core/nag at d_s=30 -> cVDPV-like
+  pr$p_balanced[[2L]] < 0.05,   # PV2 high d_n_core/nag at d_s=80 -> iVDPV-like
   abs(pr$p_balanced[[3L]] - 0.50) < 0.05,  # Sabin origin -> neutral
-  pr$p_balanced[[4L]] > 0.90,   # Silent high-d_s PV1 circulation -> cVDPV-like (no d_s=85 bend-back!)
-  max(abs(pr$llr - xl$llr)) < 1e-10,
-  max(abs(pr$p_balanced - xl$p_balanced)) < 1e-10
+  pr$p_balanced[[4L]] > 0.90,   # Silent high-d_s PV1 circulation -> cVDPV-like
+  is.finite(pr$llr[[5L]]),      # Below GPEI VDPV threshold (d_s = 3, nt_diff = 3) scores smoothly!
+  max(abs(pr$llr - pt_pred$llr)) < 1e-10,
+  max(abs(pr$p_balanced - pt_pred$p_balanced)) < 1e-10
 )
 
-cat("All v2 classifier, curated-artifact, codon-divergence, and Excel-parity tests PASSED.\n")
+cat("All v2.1 classifier, curated-artifact, codon-divergence, 1C-discovery, and parity tests PASSED.\n")

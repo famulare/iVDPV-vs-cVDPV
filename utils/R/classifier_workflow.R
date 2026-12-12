@@ -9,24 +9,39 @@ suppressPackageStartupMessages({
 source(file.path("utils", "R", "common.R"))
 source(file.path("utils", "R", "validation.R"))
 source(file.path("utils", "R", "generative_models.R"))
+source(file.path("utils", "R", "site_discovery.R"))
 source(file.path("utils", "R", "scoring_export.R"))
 
-# Production v2 iVDPV-vs-cVDPV classifier workflow.
+# Production v2.1 iVDPV-vs-cVDPV classifier workflow.
 #
-# Primary model:
-#   Locked unified saturating `vead044` Negative Binomial generative trajectory
-#   model (`gen_vead044_nb_unified`) conditioned strictly on synonymous divergence
-#   `d_s` over non-gatekeeper VP1 nonsynonymous counts (`bg_nonsynonymous_codons`
-#   with exact assessable-codon exposure `bg_exposure`), stripping primary
-#   literature-anchored Sabin VP1 gatekeeper sites (`data/reference/vp1_gatekeeper_sites.csv`).
+# Primary model (`gen_vead044_nb_core_nag`):
+#   Joint two-channel `vead044` unified saturating Negative Binomial trajectory
+#   model on `POLIO_unified` MSA-aligned VP1 compartments (Gatekeepers stripped;
+#   background partitioned a priori into Structural Core ~267-270 codons and
+#   Antigenic Surface Loops N-Ag1/2/3a ~28-31 codons):
+#     - Observation model (training ONLY): exact GPEI VDPV-threshold left-
+#       truncation (PV1/PV3 >= 10 nt, PV2 >= 6 nt) via positive discrete
+#       convolution on Core + N-Ag; epidemiologically linked sub-threshold
+#       isolates enter uncensored. Prediction ALWAYS uses the untruncated
+#       generative LLR (continuous below, at, and above the GPEI cutoff).
+#     - Core channel: strictly ordered mu_C < mu_I across all serotypes with
+#       hierarchically pooled serotype kappa_{I,core,s} physically bounded by
+#       L_core (pooling PV3 cleanly to the cross-serotype mean) and shared M_C.
+#     - N-Ag channel: same saturating ODE + strongly shrunk zero-centered early
+#       transmission-adaptation offset delta_nag_s (shrinks to ~0 for PV1/PV2
+#       while accommodating PV3's N-Ag3a adaptive burst with origin neutrality).
+#
+# Companion scientific layer (`1C`):
+#   Per-codon cloglog survival discovery on `POLIO_unified` MSA coordinates
+#   directly mirroring `1A`'s saturating hazard functional form.
 #
 # Evaluation & governance:
 #   - Uses curated emergence/patient lineage groups (`vdpv_lineage_group`) from
 #     `enterovirus-genbank-curated` with collision-safe technical replicate dedup.
 #   - All model comparison metrics are computed strictly out-of-lineage via exact
 #     leave-one-cluster-out cross-validation (LOCO-CV) and forward chronological
-#     holdout; legacy UBRE GAMs appear strictly as historical benchmarks; label-leaked
-#     `mod5` (`years`) is retired.
+#     holdout; external validation against held-out `Sabin-like` sequences and
+#     long-term OOD environmental `VDPV`s.
 #   - Wild polioviruses (`wild`) are retained in `processed_reference_meta` for
 #     downstream science but strictly excluded from classifier training/scoring.
 
@@ -42,9 +57,11 @@ classifier_config <- function(project_dir = getwd(),
                                 "hgam_reml_bg",
                                 "glm_discrim_gk_split",
                                 "gen_vead044_nb_unified",
-                                "gen_vead044_nb_unified_drift",
-                                "gen_vead044_nb_linear",
-                                "gen_glmer_pois_lognorm"
+                                "gen_vead044_nb_trunc",
+                                "gen_vead044_nb_trunc_serokappa",
+                                "gen_vead044_nb_core",
+                                "gen_vead044_nb_core_nag",
+                                "gen_vead044_nb_linear"
                               )) {
   list(
     project_dir = project_dir,
@@ -124,7 +141,11 @@ build_v2_reference_meta <- function(config) {
 }
 
 score_reference_with_v2 <- function(meta_v2, primary_fit, prior_tbl) {
-  pred <- predict_vead044_nb(primary_fit, meta_v2)
+  pred <- if (identical(primary_fit$trajectory_form, "unified_saturating_two_channel")) {
+    predict_vead044_nb_two_channel(primary_fit, meta_v2)
+  } else {
+    predict_vead044_nb(primary_fit, meta_v2)
+  }
   rf <- compute_vead044_relative_fitness(meta_v2, primary_fit)
 
   # Map each serotype to its published GPEI 2016-mid-2024 global prior for optional reference
@@ -141,7 +162,7 @@ score_reference_with_v2 <- function(meta_v2, primary_fit, prior_tbl) {
 
   is_wild <- as.character(meta_v2$poliovirus_classification) == "wild"
 
-  bind_cols(meta_v2, pred, rf) |>
+  out <- bind_cols(meta_v2, pred, rf) |>
     mutate(
       # Wild polioviruses carry 60+ yr neutral saturation and epistatic drift away
       # from Sabin references; mark explicitly out-of-scope for Sabin-anchored scoring.
@@ -160,6 +181,14 @@ score_reference_with_v2 <- function(meta_v2, primary_fit, prior_tbl) {
       p_posterior_gpei_hi = if_else(is_wild, NA_real_, triage_gpei$posterior_hi),
       relative_fitness_proxy_vead044 = if_else(is_wild, NA_real_, relative_fitness_proxy_vead044)
     )
+  if ("llr_core" %in% names(out)) {
+    out <- out |>
+      mutate(
+        llr_core = if_else(is_wild, NA_real_, llr_core),
+        llr_nag = if_else(is_wild, NA_real_, llr_nag)
+      )
+  }
+  out
 }
 
 run_classifier_workflow <- function(config = classifier_config()) {
@@ -167,15 +196,20 @@ run_classifier_workflow <- function(config = classifier_config()) {
   out_dir <- file.path(config$project_dir, config$output_dir)
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
-  cat(sprintf("=== iVDPV vs. cVDPV Classifier v2 Workflow (tier=%s) ===\n", config$gatekeeper_tier))
+  cat(sprintf("=== iVDPV vs. cVDPV Classifier v2.1 Workflow (tier=%s) ===\n", config$gatekeeper_tier))
   source_manifest <- read_source_manifest(config)
   gk_catalog <- validate_vp1_gatekeeper_catalog(
     project_dir = config$project_dir,
     data_dir = config$data_dir,
     reference_dir = config$reference_dir
   )
+  msa_codon_map <- validate_vp1_msa_codon_map(
+    project_dir = config$project_dir,
+    data_dir = config$data_dir,
+    reference_dir = config$reference_dir
+  )
 
-  # 1. Build full curated reference table with gatekeeper-split features
+  # 1. Build full curated reference table with MSA-aligned GK / N-Ag / Core features
   meta_v2 <- build_v2_reference_meta(config)
   tr_v2 <- meta_v2 |>
     filter(!is.na(y)) |>
@@ -186,30 +220,33 @@ run_classifier_workflow <- function(config = classifier_config()) {
     )
 
   grp_src <- unique(tr_v2$grouping_source)[[1L]]
+  tr_active <- tr_v2 |> filter(!is_technical_replicate)
   cat(sprintf(
-    "Curated release: %s | grouping: %s | total training: %d | tech reps deduplicated: %d | active training: %d | distinct lineage groups: %d\n",
+    "Curated release: %s | grouping: %s | total training: %d | tech reps dedup: %d | active: %d | groups: %d | epi sub-thresh (uncensored): %d | GPEI left-truncated: %d\n",
     source_manifest$release_version %||% "unknown",
     grp_src,
     nrow(tr_v2),
     sum(tr_v2$is_technical_replicate),
-    sum(!tr_v2$is_technical_replicate),
-    n_distinct(tr_v2$lineage_group_id)
+    nrow(tr_active),
+    n_distinct(tr_active$lineage_group_id),
+    sum(tr_active$is_epi_subthreshold),
+    sum(tr_active$y_min_bg > 0L)
   ))
 
-  tr_active <- tr_v2 |> filter(!is_technical_replicate)
-
-  # 2. Fit locked primary model (unified saturating vead044 NB) & comparison full fits
+  # 2. Fit primary 2-channel structural model (gen_vead044_nb_core_nag) & benchmark ladder
   all_specs <- build_v2_model_specs()
   bench_names <- intersect(config$benchmark_models, names(all_specs))
-  if (!"gen_vead044_nb_unified" %in% bench_names) {
-    bench_names <- c("gen_vead044_nb_unified", bench_names)
+  for (req_m in c("gen_vead044_nb_core_nag", "gen_vead044_nb_unified")) {
+    if (!req_m %in% bench_names) bench_names <- c(bench_names, req_m)
   }
   bench_specs <- all_specs[bench_names]
 
   full_fits <- map(bench_specs, ~ .x$fit(tr_active))
-  primary_fit <- full_fits$gen_vead044_nb_unified
+  primary_fit <- full_fits$gen_vead044_nb_core_nag
+  baseline_fit <- full_fits$gen_vead044_nb_unified
+  simple_1ch_fit <- full_fits$gen_vead044_nb_trunc_serokappa %||% baseline_fit
 
-  # 3. Run exact leave-one-cluster-out CV & chronological holdout on curated groups
+  # 3. Run exact parallelized leave-one-cluster-out CV & chronological holdout
   cat(sprintf("Running exact %d-group LOCO-CV across %d models...\n",
               n_distinct(tr_active$lineage_group_id), length(bench_specs)))
   t0 <- Sys.time()
@@ -255,13 +292,14 @@ run_classifier_workflow <- function(config = classifier_config()) {
 
   # Attach held-out LOCO-CV primary predictions onto training_scores for transparent audit
   loco_primary <- loco_preds |>
-    filter(model == "gen_vead044_nb_unified") |>
+    filter(model == "gen_vead044_nb_core_nag") |>
     select(
       accession,
       loco_llr = llr,
       loco_llr_se = llr_se,
       loco_p_balanced = p_balanced,
-      loco_support_flag = support_flag
+      loco_support_flag = support_flag,
+      any_of(c("loco_llr_core" = "llr_core", "loco_llr_nag" = "llr_nag"))
     )
   training_scores <- meta_scored |>
     filter(!is.na(y)) |>
@@ -276,14 +314,53 @@ run_classifier_workflow <- function(config = classifier_config()) {
       dn_med = median(d_n),
       dn_gk_med = median(d_n_gk),
       dn_bg_med = median(d_n_bg),
+      dn_core_med = median(d_n_core),
+      dn_nag_med = median(d_n_nag),
       ds_med = median(d_s),
       .groups = "drop"
     )
 
-  # 6. Export Excel LAMBDA spec
-  excel_spec <- generate_vead044_excel_lambda(primary_fit, gatekeeper_tier = config$gatekeeper_tier)
+  # 6. External held-out Sabin-like early-trajectory validation (zero training leakage)
+  sl_df <- meta_scored |>
+    filter(as.character(poliovirus_classification) == "Sabin-like", !is.na(d_s), d_s <= 5.5) |>
+    mutate(ds_int = as.integer(round(d_s)))
+  m0_sl <- .vead044_means(baseline_fit$params, sl_df$d_s, sl_df$virus_type, sl_df$bg_exposure, baseline_fit$ds_buffer)$mu_c
+  m4_sl <- .vead044_two_channel_means(primary_fit$params, sl_df$d_s, sl_df$virus_type,
+                                      sl_df$core_exposure, sl_df$nag_exposure, primary_fit$ds_buffer)
+  sabin_like_validation <- sl_df |>
+    mutate(mu_m0_bg = m0_sl, mu_m4_bg = m4_sl$mu_c_bg, mu_m4_core = m4_sl$mu_c_core, mu_m4_nag = m4_sl$mu_c_nag) |>
+    group_by(virus_type, ds_int) |>
+    summarise(
+      n = n(),
+      obs_bg_mean = mean(bg_nonsynonymous_codons, na.rm = TRUE),
+      obs_core_mean = mean(core_nonsynonymous_codons, na.rm = TRUE),
+      obs_nag_mean = mean(nag_nonsynonymous_codons, na.rm = TRUE),
+      mu_m0_bg = mean(mu_m0_bg, na.rm = TRUE),
+      mu_m4_bg = mean(mu_m4_bg, na.rm = TRUE),
+      mu_m4_core = mean(mu_m4_core, na.rm = TRUE),
+      mu_m4_nag = mean(mu_m4_nag, na.rm = TRUE),
+      mean_p_balanced = mean(p_balanced, na.rm = TRUE),
+      .groups = "drop"
+    )
 
-  # 7. Write publication figures
+  # 7. Run 1C site-level cloglog survival discovery on POLIO_unified MSA coordinates
+  cat("Running 1C cloglog site-level discovery scan on POLIO_unified MSA coordinates...\n")
+  t1 <- Sys.time()
+  site_discovery_1c <- run_cloglog_site_discovery(
+    tr_v2,
+    vead044_fit = primary_fit,
+    gatekeeper_tier = config$gatekeeper_tier,
+    project_dir = config$project_dir,
+    data_dir = config$data_dir,
+    reference_dir = config$reference_dir
+  )
+  cat(sprintf("1C site discovery finished in %.1f sec.\n", as.numeric(difftime(Sys.time(), t1, units = "secs"))))
+
+  # 8. Export self-contained two-channel parameter table (+ simplified 1-channel Excel reference)
+  two_channel_params <- export_vead044_parameter_table(primary_fit, gatekeeper_tier = config$gatekeeper_tier)
+  excel_spec <- generate_vead044_excel_lambda(baseline_fit, gatekeeper_tier = config$gatekeeper_tier)
+
+  # 9. Write publication figures
   plot_vead044_trajectories(
     tr_active, primary_fit,
     out_path = file.path(out_dir, "vead044_trajectories.png")
@@ -295,6 +372,14 @@ run_classifier_workflow <- function(config = classifier_config()) {
   plot_gpei_dnds_and_dtot_surfaces(
     tr_active, primary_fit,
     out_path = file.path(out_dir, "classifier_serotype_dnds.png")
+  )
+  plot_sabin_like_early_validation(
+    meta_scored, primary_fit, baseline_fit = baseline_fit,
+    out_path = file.path(out_dir, "sabin_like_early_validation.png")
+  )
+  plot_cloglog_site_discovery(
+    site_discovery_1c,
+    out_path = file.path(out_dir, "site_discovery_1c_msa.png")
   )
   plot_cvdpvness_by_class(
     meta_scored, config$color_map,
@@ -309,7 +394,7 @@ run_classifier_workflow <- function(config = classifier_config()) {
     out_path = file.path(out_dir, "gpei_prior_sensitivity.png")
   )
 
-  # 8. Write tabular artifacts, Excel formulas, and RDS bundles
+  # 10. Write tabular artifacts, parameter tables, and RDS bundles
   color_tbl <- tibble(
     poliovirus_classification = names(config$color_map),
     hex = unname(config$color_map)
@@ -326,17 +411,23 @@ run_classifier_workflow <- function(config = classifier_config()) {
   write.csv(ood_tbl, file.path(out_dir, "ood_env_vdpv_audit.csv"), row.names = FALSE)
   write.csv(extrap_tbl, file.path(out_dir, "extrapolation_audit.csv"), row.names = FALSE)
   write.csv(prior_tbl, file.path(out_dir, "gpei_prior_scenarios.csv"), row.names = FALSE)
+  write.csv(sabin_like_validation, file.path(out_dir, "sabin_like_early_validation.csv"), row.names = FALSE)
+  write.csv(site_discovery_1c$sites, file.path(out_dir, "site_discovery_1c_sites.csv"), row.names = FALSE)
+  write.csv(site_discovery_1c$baselines, file.path(out_dir, "site_discovery_1c_baselines.csv"), row.names = FALSE)
+  write.csv(site_discovery_1c$permissibility_summary, file.path(out_dir, "site_discovery_1c_permissibility.csv"), row.names = FALSE)
+  write.csv(site_discovery_1c$micro_curves, file.path(out_dir, "site_discovery_1c_micro_closure.csv"), row.names = FALSE)
+  write.csv(site_discovery_1c$msa_homologs, file.path(out_dir, "site_discovery_1c_msa_homologs.csv"), row.names = FALSE)
+  write.csv(two_channel_params, file.path(out_dir, "vead044_two_channel_params.csv"), row.names = FALSE)
   write.csv(excel_spec$parameter_table, file.path(out_dir, "vead044_excel_params.csv"), row.names = FALSE)
   write.csv(color_tbl, file.path(out_dir, "classifier_color_map.csv"), row.names = FALSE)
   write.csv(meta_scored, file.path(out_dir, "processed_reference_meta.csv"), row.names = FALSE)
 
   writeLines(
     c(
-      sprintf("# Self-contained Excel 365 LAMBDA formulas (v2 unified saturating vead044 NB; release %s; grouping=%s)",
+      sprintf("# Simplified 1-channel Excel 365 LAMBDA reference (v2.0 unified baseline; release %s; grouping=%s)",
               source_manifest$release_version %||% "unknown", grp_src),
-      "# Paste into Excel Name Manager as CVDPV_PROB and CVDPV_LLR (no VBA/macros required).",
-      "# Inputs: serotype (\"PV1\"|\"PV2\"|\"PV3\"), bg_nonsyn (integer non-gatekeeper VP1 nonsyn codons),",
-      "#         d_s (synonymous VP1 codons), [bg_exposure] (default 1.0), [prior_c] (default 0.50).",
+      "# NOTE: Excel operationalization of the promoted v2.1 two-channel Core+N-Ag model is tabled pending final",
+      "# transparency simplification; full v2.1 parameters are exported in vead044_two_channel_params.csv.",
       "",
       "# 1. Balanced/posterior cVDPV probability: =CVDPV_PROB(serotype, bg_nonsyn, d_s, [bg_exposure], [prior_c])",
       excel_spec$excel_lambda_posterior,
@@ -348,11 +439,13 @@ run_classifier_workflow <- function(config = classifier_config()) {
   )
 
   artifacts <- list(
-    schema_version = "v2.0",
-    primary_model_name = "gen_vead044_nb_unified",
+    schema_version = "v2.1",
+    primary_model_name = "gen_vead044_nb_core_nag",
     primary_model = primary_fit,
+    baseline_1ch_model = baseline_fit,
     gatekeeper_tier = config$gatekeeper_tier,
     gatekeeper_catalog = gk_catalog,
+    msa_codon_map = msa_codon_map,
     grouping_source = grp_src,
     cluster_summary = cluster_summary,
     training_scores = training_scores,
@@ -364,7 +457,10 @@ run_classifier_workflow <- function(config = classifier_config()) {
     chronological_holdout = chrono_summary,
     ood_env_vdpv = ood_tbl,
     extrapolation_audit = extrap_tbl,
+    sabin_like_validation = sabin_like_validation,
+    site_discovery_1c = site_discovery_1c,
     prior_scenarios = prior_tbl,
+    two_channel_params = two_channel_params,
     excel_export = excel_spec,
     color_map = config$color_map,
     classifier_color_map = config$classifier_color_map,
@@ -374,9 +470,9 @@ run_classifier_workflow <- function(config = classifier_config()) {
   readr::write_rds(artifacts, file.path(out_dir, "classifier_artifacts.rds"))
   readr::write_rds(meta_scored, file.path(out_dir, "processed_reference_meta.rds"))
 
-  cat("\nPrimary fitted parameters (gen_vead044_nb_unified):\n")
+  cat("\nPrimary fitted parameters (gen_vead044_nb_core_nag, v2.1):\n")
   print(primary_fit$params)
-  cat("\nWrote v2 production classifier artifacts to:", out_dir, "\n")
+  cat("\nWrote v2.1 production classifier artifacts to:", out_dir, "\n")
 
   invisible(list(artifacts = artifacts, meta = meta_scored))
 }
