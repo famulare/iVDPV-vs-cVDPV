@@ -1,11 +1,11 @@
 #!/usr/bin/env Rscript
-# Provisional v2 modeling & grouped-CV benchmark runner.
+# Extended 14-model & 3-tier gatekeeper ablation benchmark runner (LOCO-CV).
 #
-# Runs on provisional emergence/patient groups until curated lineage IDs land
-# from famulare/enterovirus-genbank-curated#9 (pass --group-col <col> once
-# present in the refreshed curated metadata to switch seamlessly to curated groups).
+# Uses canonical curated `vdpv_lineage_group` IDs by default (pass
+# `--provisional-only` to compare against sequence-based provisional groups).
 #
-# Does NOT touch production outputs in analyses/genbank-classifier/.
+# Writes ablation tables/figures under analyses/genbank-classifier/ablation/
+# without modifying production outputs.
 
 suppressPackageStartupMessages({
   library(tidyverse)
@@ -41,28 +41,28 @@ if (!interactive()) {
 
 cat(sprintf("=== v2 Benchmark (tier=%s, provisional_only=%s) ===\n", gatekeeper_tier, provisional_only))
 
-meta_raw <- load_v2_curated_metadata() |>
+meta_raw <- load_curated_vp1_metadata() |>
   filter(!is.na(classifier_class) | as.character(poliovirus_classification) == "VDPV")
 
 # 1. Recompute gatekeeper-split features across full reference table
-meta_v2 <- prepare_v2_reference_table(meta_raw, gatekeeper_tier = gatekeeper_tier)
-tr_input <- meta_v2 |> filter(!is.na(y))
+vp1_meta <- prepare_vp1_feature_table(meta_raw, gatekeeper_tier = gatekeeper_tier)
+tr_input <- vp1_meta |> filter(!is.na(y))
 if (provisional_only) {
   tr_input <- tr_input |> select(-any_of(c("vdpv_lineage_group", "emergence_group_id", "lineage_group_id", "vdpv_lineage_id")))
 }
-tr_v2 <- tr_input |>
+train_df <- tr_input |>
   attach_lineage_groups(group_col = group_col_arg, provisional_mode = provisional_mode)
 
-grp_src <- unique(tr_v2$grouping_source)[[1L]]
+grp_src <- unique(train_df$grouping_source)[[1L]]
 out_prefix <- if (startsWith(grp_src, "curated:")) "curated" else "provisional"
 
 cat("Grouping source:", grp_src, "| output prefix:", out_prefix, "\n")
-cat("Training rows (total):", nrow(tr_v2),
-    "| technical replicates flagged:", sum(tr_v2$is_technical_replicate),
-    "| active training rows:", sum(!tr_v2$is_technical_replicate),
-    "| distinct lineage groups:", n_distinct(tr_v2$lineage_group_id), "\n")
-if ("specimen_replicate_group" %in% names(tr_v2) && sum(tr_v2$is_technical_replicate) > 0L) {
-  rep_summary <- tr_v2 |>
+cat("Training rows (total):", nrow(train_df),
+    "| technical replicates flagged:", sum(train_df$is_technical_replicate),
+    "| active training rows:", sum(!train_df$is_technical_replicate),
+    "| distinct lineage groups:", n_distinct(train_df$lineage_group_id), "\n")
+if ("specimen_replicate_group" %in% names(train_df) && sum(train_df$is_technical_replicate) > 0L) {
+  rep_summary <- train_df |>
     filter(is_technical_replicate) |>
     mutate(rep_prefix = sub("-.*", "", specimen_replicate_group)) |>
     count(virus_type, rep_prefix, name = "n_flagged")
@@ -71,7 +71,7 @@ if ("specimen_replicate_group" %in% names(tr_v2) && sum(tr_v2$is_technical_repli
 }
 
 # Summarize cluster counts
-cluster_summary <- tr_v2 |>
+cluster_summary <- train_df |>
   filter(!is_technical_replicate) |>
   group_by(virus_type, classifier_class) |>
   summarise(
@@ -88,10 +88,10 @@ cat("\n--- Cluster & Feature Summary ---\n")
 print(as.data.frame(cluster_summary))
 
 # 2. Run exact LOCO-CV across the full benchmark ladder
-model_specs <- build_v2_model_specs()
+model_specs <- build_benchmark_model_specs()
 cat("\nRunning exact LOCO-CV across", length(model_specs), "models...\n")
 t0 <- Sys.time()
-loco_preds <- run_loco_cv(tr_v2, model_specs, deduplicate_tech_reps = TRUE)
+loco_preds <- run_loco_cv(train_df, model_specs, deduplicate_tech_reps = TRUE)
 cat(sprintf("LOCO-CV finished in %.1f sec.\n", as.numeric(difftime(Sys.time(), t0, units = "secs"))))
 
 eval_loco <- evaluate_cv_predictions(loco_preds)
@@ -106,10 +106,10 @@ eval_loco$overall |>
 
 cat("\n=== LOCO-CV: d_s-BINNED EVALUATION (KEY MODELS) ===\n")
 key_models <- c(
-  "legacy_gam_pooled", "legacy_gam_independent", "hgam_reml_bg",
-  "glm_discrim_gk_split", "gen_vead044_nb_unified", "gen_vead044_nb_unified_drift",
-  "gen_vead044_nb_unified_class_disp", "gen_vead044_nb_unified_plus_gk",
-  "gen_vead044_nb_linear", "gen_glmer_pois_lognorm", "gen_vead044_joint_ds"
+  "legacy_gam_pooled", "legacy_gam_independent", "hgam_reml_background",
+  "logistic_gatekeeper_split", "single_channel_saturating_untruncated", "single_channel_neutral_drift",
+  "single_channel_class_dispersion", "single_channel_plus_gatekeeper",
+  "single_channel_linear_slope", "glmer_poisson_lognormal", "single_channel_joint_ds"
 )
 eval_loco$ds_binned |>
   filter(model %in% key_models) |>
@@ -121,8 +121,8 @@ cat("\n=== LOCO-CV: PER-EPISODE PV3 SCORECARD (UNIFIED SATURATING vs LINEAR vs L
 eval_loco$per_episode |>
   filter(
     virus_type == "PV3",
-    model %in% c("legacy_gam_independent", "gen_vead044_nb_unified",
-                 "gen_vead044_nb_unified_plus_gk", "gen_vead044_nb_linear", "gen_glmer_pois_lognorm")
+    model %in% c("legacy_gam_independent", "single_channel_saturating_untruncated",
+                 "single_channel_plus_gatekeeper", "single_channel_linear_slope", "glmer_poisson_lognormal")
   ) |>
   mutate(across(where(is.numeric) & !c(n_isolates, earliest_year), ~round(., 3))) |>
   select(model, classifier_class, n_isolates, countries, ds_med, dn_med, dn_bg_med, dn_gk_med,
@@ -139,15 +139,15 @@ eval_loco$cvdpv_n_transport |>
 
 cat("\n=== LOCO-CV: USA 2005 AMISH SPILLOVER AUDIT ===\n")
 eval_loco$amish_spillover |>
-  filter(model %in% c("legacy_gam_pooled", "gen_vead044_nb_unified",
-                      "gen_vead044_nb_unified_plus_gk", "gen_vead044_nb_linear", "gen_glmer_pois_lognorm")) |>
+  filter(model %in% c("legacy_gam_pooled", "single_channel_saturating_untruncated",
+                      "single_channel_plus_gatekeeper", "single_channel_linear_slope", "glmer_poisson_lognormal")) |>
   mutate(across(where(is.numeric) & !n, ~round(., 3))) |>
   as.data.frame() |>
   print(row.names = FALSE)
 
 # 3. Forward-in-time chronological holdout (cutoff = 2016: strictly new post-2016 emergences)
 cat("\n=== CHRONOLOGICAL HOLDOUT (TRAIN <= 2016, TEST NEW EMERGENCES > 2016) ===\n")
-chrono_preds <- run_chronological_holdout(tr_v2, model_specs[key_models], cutoff_year = 2016L)
+chrono_preds <- run_chronological_holdout(train_df, model_specs[key_models], cutoff_year = 2016L)
 if (nrow(chrono_preds) > 0L) {
   chrono_sum <- map_dfr(unique(chrono_preds$model), function(m) {
     sub <- chrono_preds |> filter(model == m)
@@ -167,17 +167,17 @@ if (nrow(chrono_preds) > 0L) {
 }
 
 # 4. Full-data fits for OOD environmental VDPV & extrapolation grid audits + plots + Excel spec
-tr_fit <- tr_v2 |> filter(!is_technical_replicate)
+tr_fit <- train_df |> filter(!is_technical_replicate)
 full_fits <- map(model_specs[key_models], ~ .x$fit(tr_fit))
 
-cat("\n=== FULL-DATA FITTED PARAMETERS: gen_vead044_nb_unified (LOCKED PRIMARY) ===\n")
-p_main <- full_fits$gen_vead044_nb_unified$params
+cat("\n=== FULL-DATA FITTED PARAMETERS: single_channel_saturating_untruncated (LOCKED PRIMARY) ===\n")
+p_main <- full_fits$single_channel_saturating_untruncated$params
 print(p_main)
 
 cat("\n=== EXPECTED TRAJECTORY COMPARISON: UNIFIED SATURATING vs LINEAR (PV2) ===\n")
 ds_probe <- c(0, 5, 15, 30, 50, 80, 100)
-m_uni <- .vead044_means(full_fits$gen_vead044_nb_unified$params, ds_probe, rep("PV2", length(ds_probe)), rep(1, length(ds_probe)))
-m_lin <- .vead044_means(full_fits$gen_vead044_nb_linear$params, ds_probe, rep("PV2", length(ds_probe)), rep(1, length(ds_probe)))
+m_uni <- compute_single_channel_expected_counts(full_fits$single_channel_saturating_untruncated$params, ds_probe, rep("PV2", length(ds_probe)), rep(1, length(ds_probe)))
+m_lin <- compute_single_channel_expected_counts(full_fits$single_channel_linear_slope$params, ds_probe, rep("PV2", length(ds_probe)), rep(1, length(ds_probe)))
 traj_cmp <- tibble(
   d_s = ds_probe,
   mu_c_unified = round(m_uni$mu_c, 2),
@@ -188,7 +188,7 @@ traj_cmp <- tibble(
 print(as.data.frame(traj_cmp), row.names = FALSE)
 
 cat("\n=== OOD AUDIT: UNCLASSIFIED ENVIRONMENTAL VDPVs (d_s >= 40) ===\n")
-ood_tbl <- audit_ood_environmental_vdpvs(meta_v2, full_fits, model_specs[key_models], min_ds = 40)
+ood_tbl <- audit_ood_environmental_vdpvs(vp1_meta, full_fits, model_specs[key_models], min_ds = 40)
 ood_tbl |>
   mutate(across(where(is.numeric) & !n_ood, ~round(., 3))) |>
   as.data.frame() |>
@@ -199,8 +199,8 @@ extrap_tbl <- audit_extrapolation_grid(full_fits, model_specs[key_models], gatek
 extrap_tbl |>
   filter(
     virus_type %in% c("PV2", "PV3"),
-    model %in% c("legacy_gam_independent", "gen_vead044_nb_unified", "gen_vead044_nb_unified_drift",
-                 "gen_vead044_nb_linear", "gen_glmer_pois_lognorm")
+    model %in% c("legacy_gam_independent", "single_channel_saturating_untruncated", "single_channel_neutral_drift",
+                 "single_channel_linear_slope", "glmer_poisson_lognormal")
   ) |>
   mutate(llr = round(llr, 2), p_balanced = round(p_balanced, 4)) |>
   select(model, virus_type, scenario, d_s, d_n_bg, llr, p_balanced, support_flag) |>
@@ -209,18 +209,18 @@ extrap_tbl |>
 
 # 5. Tier ablation (primary vs expanded vs none) for locked unified model & +gk
 cat("\n=== GATEKEEPER TIER ABLATION (primary vs expanded vs none) ===\n")
-tier_models <- c("gen_vead044_nb_unified", "gen_vead044_nb_unified_plus_gk")
-tier_specs <- build_v2_model_specs()[tier_models]
+tier_models <- c("single_channel_saturating_untruncated", "single_channel_plus_gatekeeper")
+tier_specs <- build_benchmark_model_specs()[tier_models]
 tier_ablation <- map_dfr(c("none", "primary", "expanded"), function(t_name) {
   if (identical(t_name, gatekeeper_tier)) {
     return(eval_loco$overall |> filter(model %in% tier_models) |> mutate(gatekeeper_tier = t_name))
   }
-  m_t <- prepare_v2_reference_table(meta_raw, gatekeeper_tier = t_name)
+  m_t <- prepare_vp1_feature_table(meta_raw, gatekeeper_tier = t_name)
   # Reuse exact same lineage_group_id from primary run so fold splits are 100% identical!
   tr_t <- m_t |>
     filter(!is.na(y)) |>
     left_join(
-      tr_v2 |> select(accession, lineage_group_id, specimen_group_id, grouping_source,
+      train_df |> select(accession, lineage_group_id, specimen_group_id, grouping_source,
                       is_technical_replicate, w_cluster_flat, w_cluster_epoch),
       by = "accession"
     )
@@ -234,8 +234,8 @@ tier_ablation |>
   as.data.frame() |>
   print(row.names = FALSE)
 
-# 6. Write prototype artifacts & GPEI plots (prefixed by grouping source: curated_ vs provisional_)
-excel_spec <- generate_vead044_excel_lambda(full_fits$gen_vead044_nb_unified, gatekeeper_tier = gatekeeper_tier)
+# 6. Write ablation benchmark artifacts & diagnostic plots
+param_tbl <- export_model_parameter_table(full_fits$two_channel_core_nag, gatekeeper_tier = gatekeeper_tier)
 write.csv(cluster_summary, file.path(out_dir, paste0(out_prefix, "_cluster_summary.csv")), row.names = FALSE)
 write.csv(eval_loco$overall, file.path(out_dir, paste0(out_prefix, "_loco_overall.csv")), row.names = FALSE)
 write.csv(eval_loco$ds_binned, file.path(out_dir, paste0(out_prefix, "_loco_ds_binned.csv")), row.names = FALSE)
@@ -244,27 +244,15 @@ write.csv(eval_loco$cvdpv_n_transport, file.path(out_dir, paste0(out_prefix, "_l
 write.csv(ood_tbl, file.path(out_dir, paste0(out_prefix, "_ood_env_vdpv.csv")), row.names = FALSE)
 write.csv(extrap_tbl, file.path(out_dir, paste0(out_prefix, "_extrapolation_audit.csv")), row.names = FALSE)
 write.csv(tier_ablation, file.path(out_dir, paste0(out_prefix, "_gatekeeper_tier_ablation.csv")), row.names = FALSE)
-write.csv(excel_spec$parameter_table, file.path(out_dir, paste0(out_prefix, "_vead044_excel_params.csv")), row.names = FALSE)
-writeLines(
-  c(
-    sprintf("# Excel LAMBDA formulas (locked unified saturating vead044 model; grouping=%s)", grp_src),
-    "",
-    "# Balanced/posterior cVDPV probability: =CVDPV_PROB(serotype, bg_nonsyn, d_s, [bg_exposure], [prior_c])",
-    excel_spec$excel_lambda_posterior,
-    "",
-    "# Conditional log-likelihood ratio: =CVDPV_LLR(serotype, bg_nonsyn, d_s, [bg_exposure])",
-    excel_spec$excel_lambda_llr
-  ),
-  file.path(out_dir, paste0(out_prefix, "_excel_lambda.txt"))
+write.csv(param_tbl, file.path(out_dir, paste0(out_prefix, "_two_channel_model_params.csv")), row.names = FALSE)
+
+plot_two_channel_trajectories(
+  tr_fit, full_fits$two_channel_core_nag,
+  out_path = file.path(out_dir, paste0(out_prefix, "_two_channel_trajectories.png"))
+)
+plot_triage_decision_surfaces(
+  tr_fit, full_fits$two_channel_core_nag,
+  out_path = file.path(out_dir, paste0(out_prefix, "_triage_decision_surfaces.png"))
 )
 
-plot_vead044_trajectories(
-  tr_fit, full_fits$gen_vead044_nb_unified,
-  out_path = file.path(out_dir, paste0(out_prefix, "_vead044_trajectories.png"))
-)
-plot_gpei_dnds_and_dtot_surfaces(
-  tr_fit, full_fits$gen_vead044_nb_unified,
-  out_path = file.path(out_dir, paste0(out_prefix, "_gpei_dnds_dtot_surfaces.png"))
-)
-
-cat(sprintf("\nWrote %s v2 outputs to: %s\n", out_prefix, out_dir))
+cat(sprintf("\nWrote %s ablation benchmark outputs to: %s\n", out_prefix, out_dir))

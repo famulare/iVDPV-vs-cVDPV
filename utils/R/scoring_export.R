@@ -3,9 +3,9 @@ suppressPackageStartupMessages({
   library(patchwork)
 })
 
-# Operational triage scoring, explicit prior/cost composition, updated vead044
-# relative-fitness mechanistic proxy, GPEI transformed-coordinate plots, and
-# closed-form Excel LAMBDA export + R-parity verification.
+# Operational triage scoring, explicit prior/cost composition, Core
+# deleterious-load mechanistic proxy, GPEI transformed-coordinate plots, and
+# closed-form two-channel parameter export + R-parity verification.
 
 # --- 1. Explicit Prior & Cost-Ratio Triage Composition -----------------------
 
@@ -73,7 +73,7 @@ default_gpei_prior_scenarios <- function() {
   )
 }
 
-# --- 2. Updated vead044 Relative-Fitness Mechanistic Proxy -------------------
+# --- 2. Core Deleterious-Load Mechanistic Proxy ------------------------------
 #
 # Replaces legacy hardcoded `abs(d_n - 3)` with a serotype-calibrated proxy tied
 # directly to Wong, Gauld, & Famulare (2023) (vead044 Supplemental Table 5):
@@ -81,13 +81,13 @@ default_gpei_prior_scenarios <- function() {
 # where excess deleterious load is measured on NON-GATEKEEPER VP1 sites (`d_n_bg`)
 # relative to the fitted cVDPV steady-state equilibrium load n_eq(serotype).
 #
-# IMPORTANT: Explicitly named `relative_fitness_proxy_vead044` because this is a
+# IMPORTANT: Explicitly named `core_deleterious_load_proxy` because this is a
 # mechanistic sequence proxy, NOT an empirically estimated transmission outcome.
 
-compute_vead044_relative_fitness <- function(df, vead044_fit,
-                                             s_inf_del = -0.05,
-                                             vp1_to_genome_scale = 2200 / 900) {
-  p <- vead044_fit$params
+compute_core_deleterious_load_proxy <- function(df, model_fit,
+                                                s_inf_del = -0.05,
+                                                vp1_to_genome_scale = 2200 / 900) {
+  p <- model_fit$params
   vt <- as.character(df$virus_type)
   base <- 1 + s_inf_del
 
@@ -95,9 +95,9 @@ compute_vead044_relative_fitness <- function(df, vead044_fit,
     # Measure excess deleterious load strictly on the structural Core compartment
     # (d_n_core above mu_C_core(d_s, serotype)) so antigenic-loop escape in N-Ag
     # is never miscounted as deleterious load.
-    means <- .vead044_two_channel_means(
+    means <- compute_two_channel_expected_counts(
       p, df$d_s, vt, rep(1.0, nrow(df)), rep(1.0, nrow(df)),
-      ds_buffer = vead044_fit$ds_buffer
+      ds_buffer = model_fit$ds_buffer
     )
     dn_core_use <- if ("d_n_core" %in% names(df)) as.numeric(df$d_n_core) else as.numeric(df$d_n_bg)
     excess_core <- pmax(dn_core_use - means$mu_c_core, 0)
@@ -109,25 +109,25 @@ compute_vead044_relative_fitness <- function(df, vead044_fit,
       mu_c_bg_expected = means$mu_c_bg,
       excess_dn_core = excess_core,
       excess_dn_bg = excess_bg,
-      relative_fitness_proxy_vead044 = raw_proxy
+      core_deleterious_load_proxy = raw_proxy
     ))
   }
 
   # 1-channel fallback (unified_saturating or linear)
-  means <- .vead044_means(p, df$d_s, vt, rep(1.0, nrow(df)), ds_buffer = vead044_fit$ds_buffer)
+  means <- compute_single_channel_expected_counts(p, df$d_s, vt, rep(1.0, nrow(df)), ds_buffer = model_fit$ds_buffer)
   mu_c_expected <- means$mu_c
   excess_bg <- pmax(as.numeric(df$d_n_bg) - mu_c_expected, 0)
   raw_proxy <- base^(vp1_to_genome_scale * excess_bg)
   tibble(
     mu_c_bg_expected = mu_c_expected,
     excess_dn_bg = excess_bg,
-    relative_fitness_proxy_vead044 = raw_proxy
+    core_deleterious_load_proxy = raw_proxy
   )
 }
 
 # --- 3. Closed-form Parameter Export, R-Parity Evaluator, & Optional Excel ---
 
-export_vead044_parameter_table <- function(fit_obj, gatekeeper_tier = "primary") {
+export_model_parameter_table <- function(fit_obj, gatekeeper_tier = "primary") {
   if (!isTRUE(fit_obj$shared_dispersion)) {
     stop("Closed-form GAMMALN-free export requires shared_dispersion = TRUE.")
   }
@@ -249,142 +249,11 @@ score_from_two_channel_params <- function(param_tbl, serotype, core_nonsyn, nag_
   )
 }
 
-score_from_exported_params <- function(param_tbl, serotype, bg_nonsyn, d_s,
-                                       bg_exposure = 1.0, prior_c = 0.50) {
-  idx <- match(as.character(serotype), param_tbl$serotype)
-  if (any(is.na(idx))) stop("Unknown serotype in score_from_exported_params()")
-
-  form <- if ("trajectory_form" %in% names(param_tbl)) param_tbl$trajectory_form[[1L]] else "linear"
-  a_s <- param_tbl$alpha_serotype[idx]
-  i_mult <- param_tbl$ivdpv_early_mult[idx]
-  theta <- param_tbl$theta[idx]
-  ds_buf <- param_tbl$ds_buffer[idx]
-
-  t_s <- pmax(as.numeric(d_s), 0) + ds_buf
-  ef <- pmax(as.numeric(bg_exposure), 1e-4)
-
-  if (identical(form, "unified_saturating")) {
-    tau <- param_tbl$tau_rev[idx]
-    w0 <- param_tbl$omega_0[idx]
-    kc <- param_tbl$kappa_c[idx]
-    ki <- param_tbl$kappa_i[idx]
-    wn <- param_tbl$omega_neut[idx]
-
-    burst <- a_s * (1 - exp(-t_s / tau))
-    zc <- kc * t_s
-    zi <- ki * t_s
-    phic <- ifelse(zc < 1e-4, t_s * (1 - 0.5 * zc + (zc^2) / 6), (1 - exp(-zc)) / pmax(kc, 1e-12))
-    phii <- ifelse(zi < 1e-4, t_s * (1 - 0.5 * zi + (zi^2) / 6), (1 - exp(-zi)) / pmax(ki, 1e-12))
-
-    mu_c <- pmax(ef * (burst + w0 * phic + wn * t_s), 1e-6)
-    mu_i <- pmax(ef * (i_mult * burst + w0 * phii + wn * t_s), 1e-6)
-  } else {
-    tau <- param_tbl$tau[idx]
-    omega_c <- param_tbl$omega_c[idx]
-    omega_i <- param_tbl$omega_i[idx]
-    burst <- a_s * (1 - exp(-t_s / tau))
-    mu_c <- pmax(ef * (burst + omega_c * t_s), 1e-6)
-    mu_i <- pmax(ef * (i_mult * burst + omega_i * t_s), 1e-6)
-  }
-
-  y <- as.numeric(bg_nonsyn)
-  llr <- y * log((mu_c * (theta + mu_i)) / (mu_i * (theta + mu_c))) +
-    theta * log((theta + mu_i) / (theta + mu_c))
-  llr_clamped <- pmin(pmax(llr, -25), 25)
-  prior_logit <- log(prior_c / (1 - prior_c))
-
-  tibble(
-    mu_c = mu_c,
-    mu_i = mu_i,
-    llr = llr_clamped,
-    p_balanced = 1 / (1 + exp(-llr_clamped)),
-    posterior_c = 1 / (1 + exp(-(llr_clamped + prior_logit)))
-  )
-}
-
-generate_vead044_excel_lambda <- function(fit_obj, gatekeeper_tier = "primary") {
-  pt <- export_vead044_parameter_table(fit_obj, gatekeeper_tier = gatekeeper_tier)
-  form <- pt$trajectory_form[[1L]]
-  fmt <- function(x) sprintf("%.10g", x)
-
-  # Self-contained Excel LAMBDA (Excel 365 / 2021+, zero VBA/macros):
-  #   =CVDPV_PROB(serotype, bg_nonsyn, d_s, [bg_exposure], [prior_c])
-  # Returns posterior P(cVDPV | d_n_bg, d_s, prior_c) (default prior_c = 0.5 -> balanced cVDPVness),
-  # or explicit "QC_FAIL" if bg_exposure < 0.90.
-  if (identical(form, "unified_saturating")) {
-    core_let <- paste0(
-      "exp_use, IF(ISOMITTED(bg_exposure), 1, bg_exposure), ",
-      "a_s, SWITCH(UPPER(serotype), \"PV1\", ", fmt(pt$alpha_serotype[[1L]]),
-      ", \"PV2\", ", fmt(pt$alpha_serotype[[2L]]),
-      ", \"PV3\", ", fmt(pt$alpha_serotype[[3L]]), ", NA()), ",
-      "tau, ", fmt(pt$tau_rev[[1L]]), ", ",
-      "w0, ", fmt(pt$omega_0[[1L]]), ", ",
-      "kc, ", fmt(pt$kappa_c[[1L]]), ", ",
-      "ki, ", fmt(pt$kappa_i[[1L]]), ", ",
-      "wn, ", fmt(pt$omega_neut[[1L]]), ", ",
-      "im, ", fmt(pt$ivdpv_early_mult[[1L]]), ", ",
-      "th, ", fmt(pt$theta[[1L]]), ", ",
-      "t_s, MAX(d_s, 0) + ", fmt(pt$ds_buffer[[1L]]), ", ",
-      "ef, MAX(exp_use, 0.0001), ",
-      "burst, a_s * (1 - EXP(-t_s / tau)), ",
-      "zc, kc * t_s, ",
-      "zi, ki * t_s, ",
-      "phic, IF(zc < 0.0001, t_s * (1 - 0.5 * zc + zc * zc / 6), (1 - EXP(-zc)) / MAX(kc, 0.000000000001)), ",
-      "phii, IF(zi < 0.0001, t_s * (1 - 0.5 * zi + zi * zi / 6), (1 - EXP(-zi)) / MAX(ki, 0.000000000001)), ",
-      "mu_c, MAX(ef * (burst + w0 * phic + wn * t_s), 0.000001), ",
-      "mu_i, MAX(ef * (im * burst + w0 * phii + wn * t_s), 0.000001), ",
-      "llr_raw, bg_nonsyn * LN((mu_c * (th + mu_i)) / (mu_i * (th + mu_c))) + th * LN((th + mu_i) / (th + mu_c)), ",
-      "llr, MIN(MAX(llr_raw, -25), 25), "
-    )
-  } else {
-    core_let <- paste0(
-      "exp_use, IF(ISOMITTED(bg_exposure), 1, bg_exposure), ",
-      "a_s, SWITCH(UPPER(serotype), \"PV1\", ", fmt(pt$alpha_serotype[[1L]]),
-      ", \"PV2\", ", fmt(pt$alpha_serotype[[2L]]),
-      ", \"PV3\", ", fmt(pt$alpha_serotype[[3L]]), ", NA()), ",
-      "tau, ", fmt(pt$tau[[1L]]), ", ",
-      "w_c, ", fmt(pt$omega_c[[1L]]), ", ",
-      "w_i, ", fmt(pt$omega_i[[1L]]), ", ",
-      "im, ", fmt(pt$ivdpv_early_mult[[1L]]), ", ",
-      "th, ", fmt(pt$theta[[1L]]), ", ",
-      "t_s, MAX(d_s, 0) + ", fmt(pt$ds_buffer[[1L]]), ", ",
-      "ef, MAX(exp_use, 0.0001), ",
-      "burst, a_s * (1 - EXP(-t_s / tau)), ",
-      "mu_c, MAX(ef * (burst + w_c * t_s), 0.000001), ",
-      "mu_i, MAX(ef * (im * burst + w_i * t_s), 0.000001), ",
-      "llr_raw, bg_nonsyn * LN((mu_c * (th + mu_i)) / (mu_i * (th + mu_c))) + th * LN((th + mu_i) / (th + mu_c)), ",
-      "llr, MIN(MAX(llr_raw, -25), 25), "
-    )
-  }
-
-  lambda_p <- paste0(
-    "=LAMBDA(serotype, bg_nonsyn, d_s, [bg_exposure], [prior_c], LET(",
-    "pr_use, IF(ISOMITTED(prior_c), 0.5, prior_c), ",
-    core_let,
-    "IF(OR(ISNA(a_s), exp_use < 0.9, d_s < 0, bg_nonsyn < 0), \"QC_FAIL\", ",
-    "1 / (1 + EXP(-(llr + LN(pr_use / (1 - pr_use))))))",
-    "))"
-  )
-
-  lambda_llr <- paste0(
-    "=LAMBDA(serotype, bg_nonsyn, d_s, [bg_exposure], LET(",
-    core_let,
-    "IF(OR(ISNA(a_s), exp_use < 0.9, d_s < 0, bg_nonsyn < 0), \"QC_FAIL\", llr)",
-    "))"
-  )
-
-  list(
-    parameter_table = pt,
-    excel_lambda_posterior = lambda_p,
-    excel_lambda_llr = lambda_llr
-  )
-}
-
 # --- 4. GPEI-Facing Diagnostic & Transformed-Coordinate Visualizations -------
 
-plot_vead044_trajectories <- function(training_df, vead044_fit, out_path = NULL) {
+plot_two_channel_trajectories <- function(training_df, model_fit, out_path = NULL) {
   serotypes <- c("PV1", "PV2", "PV3")
-  p <- vead044_fit$params
+  p <- model_fit$params
   max_ds <- max(110, ceiling(max(training_df$d_s, na.rm = TRUE) / 10) * 10)
   cls_cols <- c(iVDPV = "#00a1e4", cVDPV = "#dc0073")
 
@@ -394,9 +263,9 @@ plot_vead044_trajectories <- function(training_df, vead044_fit, out_path = NULL)
   )
 
   if (identical(p$trajectory_form, "unified_saturating_two_channel")) {
-    means <- .vead044_two_channel_means(
+    means <- compute_two_channel_expected_counts(
       p, grid$d_s, grid$virus_type, rep(1.0, nrow(grid)), rep(1.0, nrow(grid)),
-      vead044_fit$ds_buffer
+      model_fit$ds_buffer
     )
     traj_df <- bind_rows(
       grid |> mutate(
@@ -484,7 +353,7 @@ plot_vead044_trajectories <- function(training_df, vead044_fit, out_path = NULL)
       labs(
         x = "synonymous VP1 codon differences (d_s)",
         y = "nonsynonymous VP1 codon differences",
-        title = "Two-channel vead044 trajectories on POLIO_unified MSA compartments (GPEI left-truncated observation model)",
+        title = "Two-channel saturating VP1 trajectories on POLIO_unified MSA compartments (GPEI left-truncated observation model)",
         subtitle = sub_txt
       ) +
       theme_bw()
@@ -495,7 +364,7 @@ plot_vead044_trajectories <- function(training_df, vead044_fit, out_path = NULL)
     return(plt)
   }
 
-  means <- .vead044_means(p, grid$d_s, grid$virus_type, rep(1.0, nrow(grid)), vead044_fit$ds_buffer)
+  means <- compute_single_channel_expected_counts(p, grid$d_s, grid$virus_type, rep(1.0, nrow(grid)), model_fit$ds_buffer)
 
   traj_df <- bind_rows(
     grid |> mutate(
@@ -565,24 +434,24 @@ plot_vead044_trajectories <- function(training_df, vead044_fit, out_path = NULL)
   plt
 }
 
-plot_gpei_dnds_and_dtot_surfaces <- function(training_df, vead044_fit, out_path = NULL) {
+plot_triage_decision_surfaces <- function(training_df, model_fit, out_path = NULL) {
   serotypes <- c("PV1", "PV2", "PV3")
   cls_cols <- c(iVDPV = "#00a1e4", cVDPV = "#dc0073")
-  is_two_ch <- identical(vead044_fit$trajectory_form, "unified_saturating_two_channel")
+  is_two_ch <- identical(model_fit$trajectory_form, "unified_saturating_two_channel")
 
   if (is_two_ch) {
     # Plot the universal monotone Structural Core channel surface (d_s, d_n_core)
     # and its GPEI transformed share view d_n_core / (d_n_core + d_s).
-    p <- vead044_fit$params
+    p <- model_fit$params
     grid_a <- expand_grid(
       virus_type = factor(serotypes, levels = serotypes),
       d_s = seq(0, 110, by = 1),
       d_n_core = seq(0, 24, by = 0.5)
     )
-    res_a <- .nb_two_channel_llr_from_params(
+    res_a <- compute_two_channel_nb_llr(
       p, grid_a$d_n_core, rep(0, nrow(grid_a)), grid_a$d_s, grid_a$virus_type,
       rep(1.0, nrow(grid_a)), rep(1.0, nrow(grid_a)),
-      ds_buffer = vead044_fit$ds_buffer, score_channels = "core_only"
+      ds_buffer = model_fit$ds_buffer, score_channels = "core_only"
     )
     grid_a <- grid_a |> mutate(p_balanced = stats::plogis(pmin(pmax(res_a$llr_core, -25), 25)))
 
@@ -632,10 +501,10 @@ plot_gpei_dnds_and_dtot_surfaces <- function(training_df, vead044_fit, out_path 
         d_n_core = d_tot_core * frac_ns,
         d_s = pmax(d_tot_core - d_n_core, 0)
       )
-    res_b <- .nb_two_channel_llr_from_params(
+    res_b <- compute_two_channel_nb_llr(
       p, grid_b$d_n_core, rep(0, nrow(grid_b)), grid_b$d_s, grid_b$virus_type,
       rep(1.0, nrow(grid_b)), rep(1.0, nrow(grid_b)),
-      ds_buffer = vead044_fit$ds_buffer, score_channels = "core_only"
+      ds_buffer = model_fit$ds_buffer, score_channels = "core_only"
     )
     grid_b <- grid_b |> mutate(p_balanced = stats::plogis(pmin(pmax(res_b$llr_core, -25), 25)))
 
@@ -694,7 +563,7 @@ plot_gpei_dnds_and_dtot_surfaces <- function(training_df, vead044_fit, out_path 
       gk_assessable_codons = 0L,
       gk_nonsynonymous_codons = 0L
     )
-  pred_a <- predict_vead044_nb(vead044_fit, grid_a)
+  pred_a <- predict_single_channel_nb_model(model_fit, grid_a)
   grid_a <- bind_cols(grid_a, pred_a |> select(llr, p_balanced))
 
   diag_df <- map_dfr(c(10, 20, 40, 60, 80), function(cc) {
@@ -752,7 +621,7 @@ plot_gpei_dnds_and_dtot_surfaces <- function(training_df, vead044_fit, out_path 
       gk_assessable_codons = 0L,
       gk_nonsynonymous_codons = 0L
     )
-  pred_b <- predict_vead044_nb(vead044_fit, grid_b)
+  pred_b <- predict_single_channel_nb_model(model_fit, grid_b)
   grid_b <- bind_cols(grid_b, pred_b |> select(llr, p_balanced))
 
   tr_b <- training_df |>
@@ -802,13 +671,13 @@ plot_gpei_dnds_and_dtot_surfaces <- function(training_df, vead044_fit, out_path 
   combined
 }
 
-plot_vead044_trajectory_residuals <- function(training_df, vead044_fit, out_path = NULL) {
-  p <- vead044_fit$params
+plot_two_channel_residuals <- function(training_df, model_fit, out_path = NULL) {
+  p <- model_fit$params
   if (identical(p$trajectory_form, "unified_saturating_two_channel")) {
-    means <- .vead044_two_channel_means(
+    means <- compute_two_channel_expected_counts(
       p, training_df$d_s, training_df$virus_type,
       training_df$core_exposure, training_df$nag_exposure,
-      vead044_fit$ds_buffer
+      model_fit$ds_buffer
     )
     res_df <- bind_rows(
       training_df |> mutate(
@@ -849,7 +718,7 @@ plot_vead044_trajectory_residuals <- function(training_df, vead044_fit, out_path
     return(plt)
   }
 
-  means <- .vead044_means(p, training_df$d_s, training_df$virus_type, training_df$bg_exposure, vead044_fit$ds_buffer)
+  means <- compute_single_channel_expected_counts(p, training_df$d_s, training_df$virus_type, training_df$bg_exposure, model_fit$ds_buffer)
   res_df <- training_df |>
     mutate(
       mu = if_else(y == 1L, means$mu_c, means$mu_i),
@@ -883,18 +752,18 @@ plot_sabin_like_early_validation <- function(meta_scored, primary_fit, baseline_
     filter(as.character(poliovirus_classification) == "Sabin-like", !is.na(d_s), d_s <= 5.5) |>
     mutate(ds_int = as.integer(round(d_s)))
 
-  m_p <- .vead044_two_channel_means(
+  m_p <- compute_two_channel_expected_counts(
     primary_fit$params, sl$d_s, sl$virus_type, sl$core_exposure, sl$nag_exposure,
     primary_fit$ds_buffer
   )
   sl <- sl |>
     mutate(
-      mu_m4_bg = m_p$mu_c_bg,
-      mu_m4_core = m_p$mu_c_core
+      mu_two_channel_bg = m_p$mu_c_bg,
+      mu_two_channel_core = m_p$mu_c_core
     )
   if (!is.null(baseline_fit)) {
     sl <- sl |>
-      mutate(mu_m0_bg = .vead044_means(baseline_fit$params, sl$d_s, sl$virus_type, sl$bg_exposure, baseline_fit$ds_buffer)$mu_c)
+      mutate(mu_single_channel_bg = compute_single_channel_expected_counts(baseline_fit$params, sl$d_s, sl$virus_type, sl$bg_exposure, baseline_fit$ds_buffer)$mu_c)
   }
 
   obs_sum <- sl |>
@@ -916,16 +785,16 @@ plot_sabin_like_early_validation <- function(meta_scored, primary_fit, baseline_
     virus_type = factor(c("PV1", "PV2", "PV3"), levels = c("PV1", "PV2", "PV3")),
     d_s = seq(0, 5, by = 0.2)
   )
-  gm4 <- .vead044_two_channel_means(primary_fit$params, grid$d_s, grid$virus_type,
+  gm4 <- compute_two_channel_expected_counts(primary_fit$params, grid$d_s, grid$virus_type,
                                      rep(1, nrow(grid)), rep(1, nrow(grid)), primary_fit$ds_buffer)
   curve_df <- bind_rows(
-    grid |> mutate(model = "M4 (left-truncated Core+N-Ag, total bg)", mu = gm4$mu_c_bg),
-    grid |> mutate(model = "M4 (Core channel only)", mu = gm4$mu_c_core)
+    grid |> mutate(model = "Two-channel Core+N-Ag (total bg)", mu = gm4$mu_c_bg),
+    grid |> mutate(model = "Two-channel (Core only)", mu = gm4$mu_c_core)
   )
   if (!is.null(baseline_fit)) {
-    gm0 <- .vead044_means(baseline_fit$params, grid$d_s, grid$virus_type, rep(1, nrow(grid)), baseline_fit$ds_buffer)
+    gm0 <- compute_single_channel_expected_counts(baseline_fit$params, grid$d_s, grid$virus_type, rep(1, nrow(grid)), baseline_fit$ds_buffer)
     curve_df <- bind_rows(
-      grid |> mutate(model = "M0 (untruncated baseline, total bg)", mu = gm0$mu_c),
+      grid |> mutate(model = "Single-channel baseline (total bg)", mu = gm0$mu_c),
       curve_df
     )
   }
@@ -948,19 +817,19 @@ plot_sabin_like_early_validation <- function(meta_scored, primary_fit, baseline_
     geom_point(data = obs_sum, aes(x = ds_int, y = mean_core), color = "#008f5a", shape = 17, size = 2.0) +
     facet_grid(. ~ virus_type) +
     scale_color_manual(values = c(
-      "M0 (untruncated baseline, total bg)" = "#999999",
-      "M4 (left-truncated Core+N-Ag, total bg)" = "#dc0073",
-      "M4 (Core channel only)" = "#7570b3"
+      "Single-channel baseline (total bg)" = "#999999",
+      "Two-channel Core+N-Ag (total bg)" = "#dc0073",
+      "Two-channel (Core only)" = "#7570b3"
     ), name = "Untruncated generative curve") +
     scale_linetype_manual(values = c(
-      "M0 (untruncated baseline, total bg)" = "dashed",
-      "M4 (left-truncated Core+N-Ag, total bg)" = "solid",
-      "M4 (Core channel only)" = "dotdash"
+      "Single-channel baseline (total bg)" = "dashed",
+      "Two-channel Core+N-Ag (total bg)" = "solid",
+      "Two-channel (Core only)" = "dotdash"
     ), name = "Untruncated generative curve") +
     labs(
       x = "synonymous VP1 codon differences (d_s)",
       y = "mean nonsynonymous codons",
-      title = "A. External Sabin-like validation (n = 3,391 held-out sequences; zero training leakage)",
+      title = sprintf("A. External Sabin-like validation (n = %s held-out sequences; zero training leakage)", format(nrow(sl), big.mark = ",")),
       subtitle = "Green circles = observed Sabin-like d_n_bg (±95% SE), triangles = d_n_core; dotted line marks where Sabin-like becomes right-truncated by GPEI VDPV cutoff"
     ) +
     theme_bw()
@@ -986,7 +855,7 @@ plot_sabin_like_early_validation <- function(meta_scored, primary_fit, baseline_
   combined
 }
 
-plot_cvdpvness_by_class <- function(meta_scored, color_map, out_path = NULL) {
+plot_cvdpv_score_by_class <- function(meta_scored, color_map, out_path = NULL) {
   proj_classes <- c("Sabin-like", "nOPV", "nOPV-L", "VDPV", "VDPV-n", "iVDPV", "cVDPV", "cVDPV-n")
   df <- meta_scored |>
     filter(as.character(poliovirus_classification) %in% proj_classes, !is.na(p_balanced)) |>
@@ -1019,13 +888,13 @@ plot_cvdpvness_by_class <- function(meta_scored, color_map, out_path = NULL) {
   plt
 }
 
-plot_vead044_relative_fitness <- function(meta_scored, color_map, out_path = NULL) {
+plot_core_deleterious_load_proxy <- function(meta_scored, color_map, out_path = NULL) {
   proj_classes <- c("Sabin-like", "nOPV", "nOPV-L", "VDPV", "VDPV-n", "iVDPV", "cVDPV", "cVDPV-n")
   df <- meta_scored |>
-    filter(as.character(poliovirus_classification) %in% proj_classes, !is.na(relative_fitness_proxy_vead044)) |>
+    filter(as.character(poliovirus_classification) %in% proj_classes, !is.na(core_deleterious_load_proxy)) |>
     mutate(poliovirus_classification = factor(as.character(poliovirus_classification), levels = proj_classes))
 
-  p1 <- ggplot(df, aes(x = poliovirus_classification, y = relative_fitness_proxy_vead044, color = poliovirus_classification)) +
+  p1 <- ggplot(df, aes(x = poliovirus_classification, y = core_deleterious_load_proxy, color = poliovirus_classification)) +
     geom_jitter(width = 0.26, height = 0, alpha = 0.30, size = 1.1) +
     geom_boxplot(outlier.shape = NA, fill = NA, color = "#222222", width = 0.45, linewidth = 0.45) +
     facet_grid(. ~ virus_type) +
@@ -1033,7 +902,7 @@ plot_vead044_relative_fitness <- function(meta_scored, color_map, out_path = NUL
     coord_cartesian(ylim = c(0, 1.03)) +
     labs(
       x = NULL,
-      y = "relative_fitness_proxy_vead044",
+      y = "core_deleterious_load_proxy",
       title = "Mechanistic deleterious-load infectivity proxy (Wong, Gauld, & Famulare 2023)",
       subtitle = "0.95^((2200/900) * max(d_n_core - mu_C_core(d_s, serotype), 0)) — sequence-based mechanistic proxy, NOT an empirically fitted transmission rate"
     ) +

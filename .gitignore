@@ -4,8 +4,13 @@
 .RData
 .Ruserdata
 .DS_Store
+.agents/
 .claude/
 .claude.local/
+
+# Rebuildable local R model/metadata caches (auto-built transparently by workflow)
+*.rds
+analyses/genbank-classifier/cache/
 
 # Excel lock/temp files
 ~$*

@@ -1,8 +1,8 @@
 # Statistical Modeling & Validation Plan (Classifier v2 Revision)
 
-*Status: Promoted into production (`analyses/genbank-classifier/`) on curated `enterovirus-genbank-curated` Release 5.5.0 (`feat/vdpv-lineage-groups`, `n = 1,673` active training isolates across `96` curated `vdpv_lineage_group`s after deduplicating `45` confirmed technical replicates; all production tests passing). Will be refreshed cleanly once upstream `5.5.0` merges to `main`.*  
-*Curated baseline: `enterovirus-genbank-curated` Release 5.5.0 (`n = 1,718` complete-VP1 training sequences → `1,673` active after replicate dedup: PV1 `7` iVDPV / `9` cVDPV groups; PV2 `14` iVDPV / `56` cVDPV incl. `4` cVDPV-n groups; PV3 `7` iVDPV / `4` cVDPV groups).*  
-*Upstream dependency: [famulare/enterovirus-genbank-curated#9](https://github.com/famulare/enterovirus-genbank-curated/issues/9) (`vdpv_lineage_group` landed on `feat/vdpv-lineage-groups`; Stage 2 unclassified `VDPV` grouping and minor `specimen_replicate_group` collision fixes pending upstream merge).*
+*Status: Promoted into production (`analyses/genbank-classifier/run_classifier_pipeline.R`) on locked `enterovirus-genbank-curated` **`main`** Release 5.5.0 (`04d159b`, `n = 1,914` active training isolates across `103` curated `vdpv_lineage_group`s + `213` curated unclassified `VDPV`/`VDPV-n` lineages; all pipeline and mechanistic-model tests passing).*  
+*Primary model ID: `two_channel_core_nag` (with companion site-level survival discovery `run_vp1_site_discovery()`).*  
+*Upstream lineage-grouping record: [famulare/enterovirus-genbank-curated#9](https://github.com/famulare/enterovirus-genbank-curated/issues/9) (completed and merged to `main`).*
 
 ---
 
@@ -18,7 +18,7 @@ Build a principled, non-overfit VP1 sequence risk-scoring model that places a no
 1. A **prior-free, $d_s$-conditional directional evidence signal** (log-likelihood ratio $\text{LLR}$ / balanced-prior `cVDPVness` $p_{0.5}$) with **honest uncertainty bands** and an explicit **early-divergence / low-support flag**, designed to slot cleanly into the Global Polio Eradication Initiative's (GPEI) broader risk-assessment framework.
 2. **Modular separation from elapsed time / divergence and epidemiological priors**:
    - In GPEI's existing risk assessment, elapsed time / total VP1 divergence (`nt_diff` $\approx d_n + d_s$) is already its own explicit variable. Conditioning the classifier strictly on $d_s$ avoids double-counting elapsed time and prevents historical GenBank detection-delay artifacts ($P_{\text{GenBank}}(d_s \mid \text{class})$) from distorting post-cessation triage.
-   - Epidemiological priors are composed explicitly outside the sequence score—using neutral `0.50` by default, or published GPEI cVDPV-emergence vs. iVDPV counts (and gracefully accommodating a future private full-GPEI corpus if applicable).
+   - Epidemiological priors are composed explicitly outside the sequence score—using neutral `0.50` by default, or published GPEI cVDPV-emergence vs. iVDPV counts (and gracefully accommodating setting-specific surveillance priors).
 3. **Downstream Excel packaging** derived from the validated primary model (either directly if the generative model is compact enough, or as a clean clinical-style reduction):
    - Core scientific model quality comes first; Excel simplicity is derived afterward rather than constraining the primary model upfront.
    - Modern Excel `LAMBDA` (no VBA macros) can wrap scoring for an already-aligned VP1 + serotype, paired with a **QC / reference-support status flag** and an **automated R-vs-Excel numerical parity test** covering ambiguities, terminal gaps, and in-frame deletions.
@@ -96,7 +96,7 @@ Crucially, `vead044` found **no detectable deleterious cost of $n_{\text{nonsyn,
 
 ### 3.2 VP1 site decomposition (literature-anchored, Sabin-local)
 For each serotype $s \in \{\text{PV1}, \text{PV2}, \text{PV3}\}$, partition VP1 codon differences from the matching Sabin reference (`AY184219` / `AY184220` / `AY184221`) into:
-- **$d_n^{\text{gk}}$**: nonsynonymous substitutions at **literature-defined canonical VP1 gatekeeper / attenuating / suppressor sites** $\mathcal{G}_s$ (strictly anchored to established poliovirus reversion literature—Stern et al. 2017, Famulare et al. 2015, Kew et al. 2005, Minor / Almond / Macadam / Bouchard / Georgescu—not data-mined from training frequencies and not derived from WPV). Frozen and codon-verified against `AY184219`/`AY184220`/`AY184221` in [vp1_gatekeeper_sites.csv](file:///Users/famulare/git/famulare/iVDPV-vs-cVDPV/data/reference/vp1_gatekeeper_sites.csv):
+- **$d_n^{\text{gk}}$**: nonsynonymous substitutions at **literature-defined canonical VP1 gatekeeper / attenuating / suppressor sites** $\mathcal{G}_s$ (strictly anchored to established poliovirus reversion literature—Stern et al. 2017, Famulare et al. 2015, Kew et al. 2005, Minor / Almond / Macadam / Bouchard / Georgescu—not data-mined from training frequencies and not derived from WPV). Frozen and codon-verified against `AY184219`/`AY184220`/`AY184221` in [vp1_gatekeeper_sites.csv](../data/reference/vp1_gatekeeper_sites.csv):
   - **`primary` tier (default)**: **PV1** `VP1-88, 90, 99, 106`; **PV2** `VP1-143` (`U2909C`); **PV3** `VP1-6` (`C2493U`), `VP1-54` (`VP3-91` suppressor).
   - **`expanded` tier (ablation)**: adds Sabin-vs-parent VP1 substitutions (`PV1-36, 95, 134`; `PV3-286`) and Stern et al. nonsynonymous `PV2-280` (`U3320A`; confirmed `U2523C` at `VP1-14` is synonymous and excluded).
 - **$d_n^{\text{bg}} = d_n - d_n^{\text{gk}}$**: non-gatekeeper VP1 nonsynonymous differences (including in-frame internal codon deletions).
@@ -180,7 +180,7 @@ Validation infrastructure is built **before** selecting the final model specific
 
 ### Locked design decisions (implemented in `utils/R/` & `tests/test_v2_modeling.R`)
 1. **Primary model functional form**: Unified saturating `vead044` Negative Binomial trajectory model with fitted saturation ceilings $M_k = \omega_0 / \kappa_k$ ($\kappa_I \ge 0$, $\kappa_C = \kappa_I + \Delta\kappa$, $\Delta\kappa > 0$), additive serotype early-reversion burst $\alpha_s(1 - e^{-t_s/\tau_{\text{rev}}})$, shared dispersion $\theta$, and clock buffer $t_s = d_s + 0.5$.
-2. **Literature-anchored VP1 gatekeeper catalog**: Verified codon-for-codon against `AY184219`/`AY184220`/`AY184221` in [vp1_gatekeeper_sites.csv](file:///Users/famulare/git/famulare/iVDPV-vs-cVDPV/data/reference/vp1_gatekeeper_sites.csv) (`primary` default; `expanded` and `none` retained for ablation). `cVDPV-n` shares `PV2`'s `VP1-143` gatekeeper and is verified via the standalone transportability check.
+2. **Literature-anchored VP1 gatekeeper catalog**: Verified codon-for-codon against `AY184219`/`AY184220`/`AY184221` in [vp1_gatekeeper_sites.csv](../data/reference/vp1_gatekeeper_sites.csv) (`primary` default; `expanded` and `none` retained for ablation). `cVDPV-n` shares `PV2`'s `VP1-143` gatekeeper and is verified via the standalone transportability check.
 3. **Strict $d_s$-conditional readout & explicit prior/cost separation**: Report $\text{LLR}$ / balanced $p_{0.5}$ strictly conditional on $d_s$, with `d_s` context, support/indeterminacy flags (including PV3 limited-support annotation), and user-adjustable prior $\pi_0$ and cost ratio $R$ kept outside the fitted model.
 4. **Pipeline hygiene**: Retire `mod5` (`years`), fold in-frame codon deletions into `bg_nonsynonymous_codons`, replace hardcoded `abs(d_n - 3)` with `relative_fitness_proxy_vead044` (excess `d_n_bg` above fitted $\mu_{C,s}(t_s)$ under `vead044`'s $s_{\text{inf,del}} = -0.05$), and ship both the $(d_s, d_n^{\text{bg}})$ contour surface (with constant-$D_{\text{tot}}$ diagonals) and the transformed $(D_{\text{tot}}, d_n^{\text{bg}}/D_{\text{tot}})$ GPEI view.
 5. **Closed-form Excel `LAMBDA` packaging**: GAMMALN-free self-contained Excel 365 `LAMBDA` formulas (`=CVDPV_PROB(...)` and `=CVDPV_LLR(...)`) backed by automated `< 1e-10` R-vs-Excel numerical parity tests.
@@ -212,4 +212,4 @@ Validation infrastructure is built **before** selecting the final model specific
 
 ### Remaining Follow-Ups
 1. **Operational Excel transparency simplification (tabled)**: Derive a simple transparent Excel reduction of v2.1 once final manuscript model decisions lock.
-2. **Structural biology & external PV3 sequence expansion**: Test whether PV1 (`M_{I,core} ~ 22`) vs. PV2 (`M_{I,core} ~ 70`) permissible-site divergence maps to VP1 capsid stability/packing constraints, and validate PV3's `N-Ag3a` adaptive signal against additional non-public GPEI/CDC `cVDPV3`/`iVDPV3` lineages.
+2. **Structural biology & external PV3 sequence expansion**: Test whether PV1 (`M_{I,core} ~ 22`) vs. PV2 (`M_{I,core} ~ 70`) permissible-site divergence maps to VP1 capsid stability/packing constraints, and validate PV3's `N-Ag3a` adaptive signal as additional `cVDPV3`/`iVDPV3` lineages become available.

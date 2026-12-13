@@ -1,14 +1,11 @@
 # Verification suite for the curated v2 iVDPV-vs-cVDPV classifier and utilities.
-# Run from the repository root: Rscript tests/test_classifier.R
+# Run from the repository root: Rscript tests/test_classifier_pipeline.R
 suppressPackageStartupMessages({
   library(tidyverse)
   library(mgcv)
 })
 
-source(file.path("utils", "R", "common.R"))
-source(file.path("utils", "R", "validation.R"))
-source(file.path("utils", "R", "generative_models.R"))
-source(file.path("utils", "R", "scoring_export.R"))
+source(file.path("utils", "R", "classifier_workflow.R"))
 
 # --- 1. Sabin VP1 reference loader -------------------------------------------
 for (st in c("PV1", "PV2", "PV3")) {
@@ -20,7 +17,6 @@ for (st in c("PV1", "PV2", "PV3")) {
     identical(count_ambiguous_aa(ref$aa), 0L)
   )
 }
-stopifnot(identical(read_sabin1_vp1(), read_sabin_vp1("PV1")))
 
 # --- 2. Codon-level Hamming + in-frame deletion semantics --------------------
 ref2 <- read_sabin_vp1("PV2")
@@ -89,37 +85,38 @@ stopifnot(
 )
 
 # --- 3. v2 Artifact, lineage-grouping, & classification invariants -----------
-art <- readRDS(file.path("analyses", "genbank-classifier", "classifier_artifacts.rds"))
-meta <- readRDS(file.path("analyses", "genbank-classifier", "processed_reference_meta.rds"))
+cache <- load_or_build_classifier_cache()
+art <- cache$artifacts
+meta <- cache$meta
 tr <- art$training_scores
 
 expected_keys <- c(
-  "schema_version", "primary_model_name", "primary_model", "baseline_1ch_model",
+  "schema_version", "primary_model_name", "primary_model", "baseline_single_channel_model",
   "gatekeeper_tier", "gatekeeper_catalog", "msa_codon_map", "grouping_source",
   "cluster_summary", "training_scores", "loco_overall", "loco_ds_binned",
   "loco_per_episode", "loco_cvdpv_n", "loco_amish_spillover",
   "chronological_holdout", "ood_env_vdpv", "extrapolation_audit",
-  "sabin_like_validation", "site_discovery_1c", "prior_scenarios",
-  "two_channel_params", "excel_export", "color_map", "classifier_color_map",
+  "sabin_like_validation", "site_discovery", "prior_scenarios",
+  "two_channel_params", "color_map", "classifier_color_map",
   "source_manifest"
 )
 stopifnot(
   all(expected_keys %in% names(art)),
   identical(art$schema_version, "v2.1"),
-  identical(art$primary_model_name, "gen_vead044_nb_core_nag"),
+  identical(art$primary_model_name, "two_channel_core_nag"),
   identical(art$gatekeeper_tier, "primary"),
   identical(art$grouping_source, "curated:vdpv_lineage_group"),
   art$primary_model$convergence == 0L,
   all(c("llr", "llr_se", "llr_core", "llr_nag", "p_balanced", "cVDPVness",
         "support_flag", "loco_llr", "loco_p_balanced",
-        "relative_fitness_proxy_vead044") %in% names(tr)),
+        "core_deleterious_load_proxy") %in% names(tr)),
   all(c("All", "PV1", "PV2", "PV3") %in% art$loco_overall$scope),
   all(c("gpei_2016_2024_pv1", "gpei_2016_2024_pv2", "gpei_2016_2024_pv3") %in% art$prior_scenarios$scenario)
 )
 
-# Verify PV3 is un-inverted out-of-episode under v2.1 primary model & 1C surfaces N-Ag3a
-pv3_row <- art$loco_overall |> filter(model == "gen_vead044_nb_core_nag", scope == "PV3")
-pv3_nag3a <- art$site_discovery_1c$sites |>
+# Verify PV3 is un-inverted out-of-episode under primary model & site discovery surfaces N-Ag3a
+pv3_row <- art$loco_overall |> filter(model == "two_channel_core_nag", scope == "PV3")
+pv3_nag3a <- art$site_discovery$sites |>
   filter(virus_type == "PV3", vp1_codon %in% c(287L, 288L, 290L))
 stopifnot(
   nrow(pv3_row) == 1L,
@@ -162,7 +159,7 @@ probe <- tibble(
   nag_exposure = c(1.0, 1.0, 1.0, 1.0, 1.0),
   bg_exposure = c(1.0, 1.0, 1.0, 1.0, 1.0)
 )
-pr <- predict_vead044_nb_two_channel(art$primary_model, probe)
+pr <- predict_two_channel_nb_model(art$primary_model, probe)
 pt_pred <- score_from_two_channel_params(
   art$two_channel_params,
   serotype = probe$virus_type,
@@ -220,4 +217,4 @@ stopifnot(
   canon_vlin$median_p_balanced[canon_vlin$lineage_group_id == "PV3-RUS-2014-1"] > 0.70
 )
 
-cat("All v2.1 classifier, curated-artifact, codon-divergence, 1C-discovery, recombinant-QC, VDPV-lineage, and parity tests PASSED.\n")
+cat("All classifier pipeline, curated-artifact, codon-divergence, site-discovery, recombinant-QC, VDPV-lineage, and parity tests PASSED.\n")

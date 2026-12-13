@@ -2,9 +2,9 @@ suppressPackageStartupMessages({
   library(tidyverse)
 })
 
-# 1C Site-Level Cloglog Survival Discovery Layer on POLIO_unified MSA Coordinates.
+# Site-Level Cloglog Survival Discovery Layer on POLIO_unified MSA Coordinates.
 #
-# Directly mirrors the 1A saturating ODE functional form at single-codon resolution:
+# Directly mirrors the two-channel saturating ODE functional form at single-codon resolution:
 #   For codon j in structural compartment r(j) in {GK, N-Ag, Core}, serotype s,
 #   class k in {I, C}, along effective evolutionary clock tau_{r,k,s}(t_s):
 #
@@ -22,12 +22,12 @@ suppressPackageStartupMessages({
 #
 #   Two complementary clock evaluations:
 #     (1) Neutral linear clock tau = t_s = d_s + 0.5: discovery scan surfacing
-#         total per-site C-vs-I rate ratios (directly explaining 1A's delta_nag_PV3
+#         total per-site C-vs-I rate ratios (directly explaining delta_nag_PV3
 #         via N-Ag3a D290/N287/N288 + M105, and Core purifying selection via
 #         homologous i-tolerant sites such as MSA 299 PV1:S295 / PV2:P294).
-#     (2) Exact 1A saturating clock tau = phi_sat(kappa_{r,k,s}, t_s) when a
-#         fitted two-channel 1A model is supplied: summing 1 - exp(-h_sat * phi_sat)
-#         across sites j in r gives exact microscopic-to-macroscopic closure onto 1A.
+#     (2) Exact two-channel saturating clock tau = phi_sat(kappa_{r,k,s}, t_s) when a
+#         fitted two-channel model is supplied: summing 1 - exp(-h_sat * phi_sat)
+#         across sites j in r gives exact microscopic-to-macroscopic closure.
 
 .cloglog_loglik <- function(z, clock_t, log_h) {
   H <- pmin(exp(pmin(log_h, 20)) * clock_t, 1e6)
@@ -153,16 +153,16 @@ suppressPackageStartupMessages({
   Z
 }
 
-run_cloglog_site_discovery <- function(training_df,
-                                       vead044_fit = NULL,
-                                       gatekeeper_tier = "primary",
-                                       ds_buffer = 0.5,
-                                       sigma_u = 2.0,
-                                       sigma_gamma = 0.65,
-                                       nu_gamma = 3.0,
-                                       project_dir = getwd(),
-                                       data_dir = file.path("data", "curated"),
-                                       reference_dir = file.path("data", "reference")) {
+run_vp1_site_discovery <- function(training_df,
+                                   two_channel_fit = NULL,
+                                   gatekeeper_tier = "primary",
+                                   ds_buffer = 0.5,
+                                   sigma_u = 2.0,
+                                   sigma_gamma = 0.65,
+                                   nu_gamma = 3.0,
+                                   project_dir = getwd(),
+                                   data_dir = file.path("data", "curated"),
+                                   reference_dir = file.path("data", "reference")) {
   df <- training_df |>
     filter(!is.na(y), !is.na(d_s))
   if ("is_technical_replicate" %in% names(df)) {
@@ -171,8 +171,8 @@ run_cloglog_site_discovery <- function(training_df,
 
   gk_cat <- if (gatekeeper_tier == "none") NULL else read_vp1_gatekeeper_sites(project_dir, reference_dir)
   msa_map <- validate_vp1_msa_codon_map(project_dir, data_dir, reference_dir)
-  has_1a_two_ch <- !is.null(vead044_fit) &&
-    identical(vead044_fit$trajectory_form, "unified_saturating_two_channel")
+  has_two_channel_fit <- !is.null(two_channel_fit) &&
+    identical(two_channel_fit$trajectory_form, "unified_saturating_two_channel")
 
   site_tables <- list()
   baseline_tables <- list()
@@ -224,17 +224,17 @@ run_cloglog_site_discovery <- function(training_df,
         baseline_log_hr_c_vs_i = b[["C"]] - b[["I"]]
       )
 
-      # Exact 1A saturating effective clock phi_sat(kappa_{r,k,s}, t_s) when available
-      if (has_1a_two_ch && comp %in% c("Core", "N-Ag")) {
-        p1a <- vead044_fit$params
+      # Exact two-channel saturating effective clock phi_sat(kappa_{r,k,s}, t_s) when available
+      if (has_two_channel_fit && comp %in% c("Core", "N-Ag")) {
+        tc_params <- two_channel_fit$params
         if (comp == "Core") {
-          kc <- unname(p1a$kappa_c_core[[vt]])
-          ki <- unname(p1a$kappa_i_core[[vt]])
+          kc <- unname(tc_params$kappa_c_core[[vt]])
+          ki <- unname(tc_params$kappa_i_core[[vt]])
         } else {
-          kc <- p1a$kappa_c_nag
-          ki <- p1a$kappa_i_nag
+          kc <- tc_params$kappa_c_nag
+          ki <- tc_params$kappa_i_nag
         }
-        clk_r <- ifelse(is_c, .phi_sat(kc, t_s), .phi_sat(ki, t_s))
+        clk_r <- ifelse(is_c, saturating_clock_integral(kc, t_s), saturating_clock_integral(ki, t_s))
         sat_clocks[[comp]] <- list(clk = clk_r, kc = kc, ki = ki)
         sat_betas[[comp]] <- .fit_compartment_baseline_cloglog(Z, w, clk_r, is_c, idx_r)
       }
@@ -262,8 +262,8 @@ run_cloglog_site_discovery <- function(training_df,
       log_h_i <- b_sh + fit_j$u
       log_h_c <- b_sh + fit_j$u + fit_j$gamma
 
-      # Optional 1A saturating-clock per-site hazard for exact microscopic closure
-      if (has_1a_two_ch && comp %in% c("Core", "N-Ag")) {
+      # Optional two-channel saturating-clock per-site hazard for microscopic closure
+      if (has_two_channel_fit && comp %in% c("Core", "N-Ag")) {
         bs_sh <- sat_betas[[comp]][["shared"]]
         fit_sat <- .fit_single_site_cloglog_map(
           zj, w, sat_clocks[[comp]]$clk, is_c,
@@ -322,17 +322,17 @@ run_cloglog_site_discovery <- function(training_df,
         ts <- ds + ds_buffer
         mu_lin_c <- sum(-expm1(-sub_c$h_c * ts))
         mu_lin_i <- sum(-expm1(-sub_c$h_i * ts))
-        if (has_1a_two_ch) {
+        if (has_two_channel_fit) {
           kc <- sat_clocks[[comp]]$kc
           ki <- sat_clocks[[comp]]$ki
-          mu_sat_c <- sum(-expm1(-sub_c$h_sat_c * .phi_sat(kc, ts)))
-          mu_sat_i <- sum(-expm1(-sub_c$h_sat_i * .phi_sat(ki, ts)))
-          m1a <- .vead044_two_channel_means(vead044_fit$params, ds, vt, 1.0, 1.0, vead044_fit$ds_buffer)
-          mu_1a_c <- if (comp == "Core") m1a$mu_c_core else m1a$mu_c_nag
-          mu_1a_i <- if (comp == "Core") m1a$mu_i_core else m1a$mu_i_nag
+          mu_sat_c <- sum(-expm1(-sub_c$h_sat_c * saturating_clock_integral(kc, ts)))
+          mu_sat_i <- sum(-expm1(-sub_c$h_sat_i * saturating_clock_integral(ki, ts)))
+          tc_means <- compute_two_channel_expected_counts(two_channel_fit$params, ds, vt, 1.0, 1.0, two_channel_fit$ds_buffer)
+          mu_macro_two_ch_c <- if (comp == "Core") tc_means$mu_c_core else tc_means$mu_c_nag
+          mu_macro_two_ch_i <- if (comp == "Core") tc_means$mu_i_core else tc_means$mu_i_nag
         } else {
           mu_sat_c <- NA_real_; mu_sat_i <- NA_real_
-          mu_1a_c <- NA_real_; mu_1a_i <- NA_real_
+          mu_macro_two_ch_c <- NA_real_; mu_macro_two_ch_i <- NA_real_
         }
         tibble(
           virus_type = vt,
@@ -342,8 +342,8 @@ run_cloglog_site_discovery <- function(training_df,
           mu_micro_linear_i = mu_lin_i,
           mu_micro_sat_c = mu_sat_c,
           mu_micro_sat_i = mu_sat_i,
-          mu_1a_c = mu_1a_c,
-          mu_1a_i = mu_1a_i
+          mu_macro_two_ch_c = mu_macro_two_ch_c,
+          mu_macro_two_ch_i = mu_macro_two_ch_i
         )
       })
     })
@@ -397,7 +397,7 @@ run_cloglog_site_discovery <- function(training_df,
   )
 }
 
-plot_cloglog_site_discovery <- function(disc, out_path = NULL) {
+plot_vp1_site_discovery <- function(disc, out_path = NULL) {
   df <- disc$sites |>
     filter(compartment != "GK") |>
     mutate(
@@ -462,8 +462,8 @@ plot_cloglog_site_discovery <- function(disc, out_path = NULL) {
     labs(
       x = "POLIO_unified VP1 MSA codon position (shaded gold = N-Ag1 [90–107], N-Ag2 [222–229], N-Ag3a [290–296])",
       y = "Per-site C-vs-I log-hazard ratio (gamma_j, sparse Student-t3 MAP)",
-      title = "1C Site-level cloglog survival discovery on POLIO_unified MSA coordinates",
-      subtitle = "Explains 1A: PV3 cVDPV adaptation localizes to N-Ag3a (N287/N288/D290) + M105; PV1/PV2 show broad Core/N-Ag C-purifying selection (e.g. homologous MSA 299)"
+      title = "Site-level cloglog survival discovery on POLIO_unified MSA coordinates",
+      subtitle = "Explains the two-channel model: PV3 cVDPV adaptation localizes to N-Ag3a (N287/N288/D290) + M105; PV1/PV2 show broad Core/N-Ag purifying selection (e.g. homologous MSA 299)"
     ) +
     theme_bw() +
     theme(legend.position = "bottom")

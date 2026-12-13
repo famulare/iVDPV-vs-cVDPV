@@ -1,8 +1,5 @@
 suppressPackageStartupMessages({
   library(tidyverse)
-  library(readxl)
-  library(janitor)
-  library(lubridate)
   library(Biostrings)
 })
 
@@ -16,16 +13,6 @@ sabin_ref_accession <- c(PV1 = "AY184219", PV2 = "AY184220", PV3 = "AY184221")
 #   >1% for PV1 (906 nt) & PV3 (900 nt) -> >= 10 nt
 #   >0.6% for PV2 (903 nt)              -> >= 6 nt
 vdpv_nt_threshold <- c(PV1 = 10L, PV2 = 6L, PV3 = 10L)
-
-vp1_nt_length_by_serotype <- function(serotype) {
-  if (length(serotype) == 1L) {
-    if (!serotype %in% names(vp1_nt_length)) stop("Unknown serotype: ", serotype)
-    return(unname(vp1_nt_length[[serotype]]))
-  }
-  unknown <- setdiff(serotype, names(vp1_nt_length))
-  if (length(unknown) > 0L) stop("Unknown serotype(s): ", paste(unknown, collapse = ", "))
-  unname(vp1_nt_length[serotype])
-}
 
 # Standard genetic code lookup for fast, vectorized codon-level counting.
 .CODON_TABLE <- c(
@@ -49,69 +36,8 @@ vp1_nt_length_by_serotype <- function(serotype) {
 
 .UNAMBIGUOUS_BASES <- c("A", "C", "G", "T")
 
-# Rscript and interactive sessions expose script paths differently. These
-# helpers keep downstream runners free of hard-coded local filesystem paths.
-repo_root <- function() {
-  rprojroot::find_root(rprojroot::is_git_root)
-}
-
-script_dir <- function() {
-  script_arg <- grep("^--file=", commandArgs(FALSE), value = TRUE)
-  if (length(script_arg) == 1L) {
-    dirname(normalizePath(sub("^--file=", "", script_arg)))
-  } else {
-    normalizePath(getwd())
-  }
-}
-
-excel_or_text_date <- function(x) {
-  if (inherits(x, "Date")) return(x)
-  if (inherits(x, "POSIXt")) return(as.Date(x))
-  if (is.numeric(x)) return(janitor::excel_numeric_to_date(x))
-
-  x_chr <- as.character(x)
-  numeric_like <- suppressWarnings(as.numeric(x_chr))
-  out <- as.Date(rep(NA_real_, length(x_chr)), origin = "1970-01-01")
-  numeric_idx <- !is.na(numeric_like)
-  out[numeric_idx] <- janitor::excel_numeric_to_date(numeric_like[numeric_idx])
-  text_idx <- !numeric_idx & !is.na(x_chr)
-  out[text_idx] <- as.Date(lubridate::parse_date_time(x_chr[text_idx], orders = c("ymd", "mdy", "dmy")))
-  out
-}
-
-# Convert dates to continuous time for clock fits and x-axes. Leap years are
-# handled by measuring each date against its own calendar year length.
-decimal_year <- function(date) {
-  date <- as.Date(date)
-  start <- make_date(year(date), 1, 1)
-  finish <- make_date(year(date) + 1, 1, 1)
-  year(date) + as.numeric(date - start) / as.numeric(finish - start)
-}
-
-decimal_to_date <- function(decimal_date) {
-  yr <- floor(decimal_date)
-  start <- make_date(yr, 1, 1)
-  finish <- make_date(yr + 1, 1, 1)
-  start + round((decimal_date - yr) * as.numeric(finish - start))
-}
-
-# The classifier can return probabilities numerically equal to 0 or 1 on new
-# data. Clamp before logit transformation so downstream plots/tables are finite.
-safe_logit <- function(x) {
-  x <- pmin(pmax(x, 1e-12), 1 - 1e-12)
-  log(x / (1 - x))
-}
-
 split_chars <- function(x) {
   strsplit(as.character(x), "", fixed = TRUE)[[1L]]
-}
-
-sanitize_tip_label <- function(x) {
-  gsub("[^A-Za-z0-9_.-]+", "_", x)
-}
-
-is_env_id <- function(x) {
-  startsWith(as.character(x), "ENV-")
 }
 
 # Read a plain or gzipped FASTA file into a named character vector (id -> uppercased sequence).
@@ -172,39 +98,8 @@ translate_vp1_ambiguity_aware <- function(sequence) {
   paste0(aa, collapse = "")
 }
 
-count_mismatches <- function(reference, query) {
-  sum(split_chars(reference) != split_chars(query))
-}
-
 count_ambiguous_aa <- function(aa_sequence) {
   sum(split_chars(aa_sequence) == "X")
-}
-
-# Amino-acid change strings are compact and machine-readable:
-# reference residue, 1-based VP1 amino-acid position, query residue (or `-` for deleted codon).
-aa_change_string <- function(reference_aa, query_aa) {
-  ref <- split_chars(reference_aa)
-  qry <- split_chars(query_aa)
-  pos <- which(ref != qry)
-  if (length(pos) == 0L) return("")
-  paste0(ref[pos], pos, qry[pos], collapse = ";")
-}
-
-aa_distance <- function(a, b) {
-  count_mismatches(a, b)
-}
-
-nt_distance <- function(a, b) {
-  count_mismatches(a, b)
-}
-
-group_palette <- function(groups) {
-  base <- c("#d95f02", "#2c7fb8", "#1b9e77", "#7570b3", "#e7298a", "#66a61e", "#e6ab02", "#a6761d")
-  setNames(base[seq_along(groups)], groups)
-}
-
-read_sabin1_vp1 <- function(project_dir = getwd(), data_dir = file.path("data", "curated")) {
-  read_sabin_vp1("PV1", project_dir = project_dir, data_dir = data_dir)
 }
 
 # Serotype-agnostic Sabin VP1 reference loader. Anchors explicitly on the

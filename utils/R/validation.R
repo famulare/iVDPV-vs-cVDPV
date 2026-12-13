@@ -1,6 +1,5 @@
 suppressPackageStartupMessages({
   library(tidyverse)
-  library(lubridate)
 })
 
 # Grouped cross-validation, chronological holdout, operational triage evaluation,
@@ -18,7 +17,7 @@ suppressPackageStartupMessages({
 
 # --- 1. Reference feature preparation with gatekeeper split ------------------
 
-load_v2_curated_metadata <- function(project_dir = getwd(),
+load_curated_vp1_metadata <- function(project_dir = getwd(),
                                      data_dir = file.path("data", "curated"),
                                      min_vp1_coverage = 0.95,
                                      allow_frameshift = FALSE,
@@ -100,7 +99,7 @@ parse_collection_sort_date <- function(collection_date, collection_year_earliest
   out
 }
 
-prepare_v2_reference_table <- function(meta,
+prepare_vp1_feature_table <- function(meta,
                                        gatekeeper_tier = c("primary", "expanded", "none"),
                                        project_dir = getwd(),
                                        data_dir = file.path("data", "curated"),
@@ -412,7 +411,7 @@ build_provisional_lineage_groups <- function(df,
     select(-.iso_clean, -.iso_no_platform, -.iso_day_stem, -.tech_rep_key)
 }
 
-.flag_curated_technical_replicates <- function(df,
+flag_curated_technical_replicates <- function(df,
                                                project_dir = getwd(),
                                                data_dir = file.path("data", "curated"),
                                                iso_max_nt_diff = 2L) {
@@ -522,7 +521,7 @@ attach_lineage_groups <- function(df,
       n_bad <- sum(is.na(out$lineage_group_id) | !nzchar(out$lineage_group_id))
       stop("Curated group column '", group_col, "' contains ", n_bad, " missing/blank values.")
     }
-    tech_rep <- .flag_curated_technical_replicates(out, project_dir = project_dir, data_dir = data_dir)
+    tech_rep <- flag_curated_technical_replicates(out, project_dir = project_dir, data_dir = data_dir)
     if (!is.null(specimen_col) && specimen_col %in% names(out)) {
       out <- out |>
         mutate(
@@ -998,8 +997,8 @@ audit_extrapolation_grid <- function(full_fits, model_specs, gatekeeper_tier = "
   })
 }
 
-audit_ood_environmental_vdpvs <- function(full_meta_v2, full_fits, model_specs, min_ds = 40) {
-  ood <- full_meta_v2 |>
+audit_ood_environmental_vdpvs <- function(full_meta, full_fits, model_specs, min_ds = 40) {
+  ood <- full_meta |>
     filter(
       as.character(poliovirus_classification) == "VDPV",
       d_s >= min_ds,

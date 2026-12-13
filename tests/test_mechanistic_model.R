@@ -1,7 +1,7 @@
 # Verification suite for v2 gatekeeper-split features, grouped CV harness,
 # generative vead044 trajectory models, physics/extrapolation guardrails,
 # and bit-exact R-vs-Excel exported formula parity.
-# Run from the repository root: Rscript tests/test_v2_modeling.R
+# Run from the repository root: Rscript tests/test_mechanistic_model.R
 suppressPackageStartupMessages({
   library(tidyverse)
   library(mgcv)
@@ -97,21 +97,21 @@ stopifnot(
 )
 
 # --- 3. Curated grouping, replicate-safety & balanced-weight invariants -------
-meta_raw <- load_v2_curated_metadata() |>
+meta_raw <- load_curated_vp1_metadata() |>
   filter(!is.na(classifier_class))
-meta_v2 <- prepare_v2_reference_table(meta_raw, gatekeeper_tier = "primary")
-tr_v2 <- meta_v2 |> attach_lineage_groups()
+vp1_meta <- prepare_vp1_feature_table(meta_raw, gatekeeper_tier = "primary")
+train_df <- vp1_meta |> attach_lineage_groups()
 
 # Curated vdpv_lineage_group auto-detected with zero unresolved training rows
 stopifnot(
-  identical(unique(tr_v2$grouping_source), "curated:vdpv_lineage_group"),
-  all(nzchar(tr_v2$lineage_group_id)),
+  identical(unique(train_df$grouping_source), "curated:vdpv_lineage_group"),
+  all(nzchar(train_df$lineage_group_id)),
   # Madagascar PV1 nt_diff <= 2 records were corrected upstream to Sabin-like
-  !any(tr_v2$accession %in% c("OR778157", "OR778158", "OR778159"))
+  !any(train_df$accession %in% c("OR778157", "OR778158", "OR778159"))
 )
 
 # Identical cross-class VP1 pair EF682343 / EF682352 MUST land in unified PV1-USA-2005-1
-g_amish <- tr_v2 |> filter(accession %in% c("EF682343", "EF682352"))
+g_amish <- train_df |> filter(accession %in% c("EF682343", "EF682352"))
 stopifnot(
   nrow(g_amish) == 2L,
   g_amish$aligned_vp1_id[[1L]] == g_amish$aligned_vp1_id[[2L]],
@@ -123,11 +123,11 @@ stopifnot(
 #    twins (e.g., GU390705/JX275133, AF405607/AF405662) are cleanly deduplicated.
 #  - Upstream ISO-* strain_name collisions with >2 nt VP1 divergence (China MZ150564-66,
 #    Angola AFP vs ENV OK634101/OK634146) are NOT falsely dropped.
-fg_rep <- tr_v2 |> filter(accession %in% c("PQ467716", "PQ467718"))
-hti_twin <- tr_v2 |> filter(accession %in% c("AF405607", "AF405662"))
-nga_twin <- tr_v2 |> filter(accession %in% c("GU390705", "JX275133"))
-chn_col <- tr_v2 |> filter(accession %in% c("MZ150564", "MZ150565", "MZ150566"))
-ang_col <- tr_v2 |> filter(accession %in% c("OK634101", "OK634146"))
+fg_rep <- train_df |> filter(accession %in% c("PQ467716", "PQ467718"))
+hti_twin <- train_df |> filter(accession %in% c("AF405607", "AF405662"))
+nga_twin <- train_df |> filter(accession %in% c("GU390705", "JX275133"))
+chn_col <- train_df |> filter(accession %in% c("MZ150564", "MZ150565", "MZ150566"))
+ang_col <- train_df |> filter(accession %in% c("OK634101", "OK634146"))
 stopifnot(
   nrow(fg_rep) == 2L, sum(fg_rep$is_technical_replicate) == 1L,
   nrow(hti_twin) == 2L, sum(hti_twin$is_technical_replicate) == 1L,
@@ -138,7 +138,7 @@ stopifnot(
 
 # Balanced cluster weights equalize class totals within each serotype AND sum to N_units (not N_isolates!)
 # Also verify each active (virus_type, classifier_class, lineage_group_id) unit sums to 1.0
-tr_dedup <- tr_v2 |> filter(!is_technical_replicate)
+tr_dedup <- train_df |> filter(!is_technical_replicate)
 unit_sums <- tr_dedup |>
   group_by(virus_type, classifier_class, lineage_group_id) |>
   summarise(wf = sum(w_cluster_flat), we = sum(w_cluster_epoch), .groups = "drop")
@@ -155,23 +155,23 @@ for (vt in c("PV1", "PV2", "PV3")) {
   stopifnot(abs(sum(w_bal[idx_c]) - sum(w_bal[idx_i])) < 1e-9)
 }
 
-# --- 4. Smooth saturation kernel .phi_sat() limit & continuity invariants -----
+# --- 4. Smooth saturation kernel saturating_clock_integral() limit & continuity invariants -----
 stopifnot(
-  abs(.phi_sat(0, 25) - 25) < 1e-12,
-  abs(.phi_sat(1e-12, 50) - 50 * (1 - 0.5 * 50 * 1e-12)) < 1e-12,
-  abs(.phi_sat(1e-12, 50) - 50) < 2e-9,
+  abs(saturating_clock_integral(0, 25) - 25) < 1e-12,
+  abs(saturating_clock_integral(1e-12, 50) - 50 * (1 - 0.5 * 50 * 1e-12)) < 1e-12,
+  abs(saturating_clock_integral(1e-12, 50) - 50) < 2e-9,
   # Continuity across Taylor cutoff z = 1e-4 at t_s = 100
-  abs(.phi_sat(0.9999e-6, 100) - .phi_sat(1.0001e-6, 100)) < 1e-6,
+  abs(saturating_clock_integral(0.9999e-6, 100) - saturating_clock_integral(1.0001e-6, 100)) < 1e-6,
   # Strict agreement with analytic (1 - exp(-k*t))/k in interior
-  abs(.phi_sat(0.05, 40) - (1 - exp(-2)) / 0.05) < 1e-12
+  abs(saturating_clock_integral(0.05, 40) - (1 - exp(-2)) / 0.05) < 1e-12
 )
 
 # --- 5. Generative vead044 NB models (locked unified saturating & linear) -----
-fit_uni <- fit_vead044_nb(
+fit_uni <- fit_single_channel_nb_model(
   tr_dedup, trajectory_form = "unified_saturating",
   shared_dispersion = TRUE, allow_serotype_offsets = TRUE
 )
-fit_lin <- fit_vead044_nb(
+fit_lin <- fit_single_channel_nb_model(
   tr_dedup, trajectory_form = "linear",
   shared_dispersion = TRUE, allow_serotype_offsets = TRUE
 )
@@ -193,7 +193,7 @@ for (fit_nb in list(fit_uni, fit_lin)) {
       gk_assessable_codons = 0L,
       gk_nonsynonymous_codons = 0L
     )
-    pr_m <- predict_vead044_nb(fit_nb, mono_df)
+    pr_m <- predict_single_channel_nb_model(fit_nb, mono_df)
     stopifnot(all(diff(pr_m$llr) < 0))
     # Zero lower-tail artifact at y = 0, d_s = 25 (must clearly favor cVDPV!)
     stopifnot(pr_m$p_balanced[[1L]] > 0.70)
@@ -201,8 +201,8 @@ for (fit_nb in list(fit_uni, fit_lin)) {
 
   # Physics guardrail 2: origin neutrality, silent circulation at d_s=85, chronic iVDPV at d_s=80
   extrap <- audit_extrapolation_grid(
-    list(gen_vead044_nb = fit_nb),
-    list(gen_vead044_nb = list(predict = predict_vead044_nb)),
+    list(single_channel_nb = fit_nb),
+    list(single_channel_nb = list(predict = predict_single_channel_nb_model)),
     gatekeeper_tier = "primary"
   )
   orig_p <- extrap |> filter(scenario == "origin_sabin") |> pull(p_balanced)
@@ -214,47 +214,17 @@ for (fit_nb in list(fit_uni, fit_lin)) {
     all(chronic_p < 0.10)
   )
 
-  # R-vs-Excel bit-exact numerical parity across complete, partial, ambiguous & prior cases
-  excel_spec <- generate_vead044_excel_lambda(fit_nb, gatekeeper_tier = "primary")
-  parity_cases <- tibble(
-    virus_type = factor(c("PV1", "PV2", "PV3", "PV1", "PV2", "PV3"), levels = c("PV1", "PV2", "PV3")),
-    bg_nonsynonymous_codons = c(0L, 2L, 4L, 12L, 18L, 22L),
-    d_s = c(0, 15, 8, 55, 85, 90),
-    bg_exposure = c(1.0, 0.96, 0.98, 1.0, 0.95, 0.99),
-    gk_assessable_codons = c(4L, 1L, 2L, 4L, 1L, 2L),
-    gk_nonsynonymous_codons = c(0L, 1L, 2L, 4L, 1L, 2L)
-  )
-  r_pred <- predict_vead044_nb(fit_nb, parity_cases)
-  xl_pred <- score_from_exported_params(
-    excel_spec$parameter_table,
-    serotype = parity_cases$virus_type,
-    bg_nonsyn = parity_cases$bg_nonsynonymous_codons,
-    d_s = parity_cases$d_s,
-    bg_exposure = parity_cases$bg_exposure,
-    prior_c = 0.25
-  )
-  triage_r <- compose_triage_score(r_pred$llr, prior_c = 0.25, cost_ratio_c_over_i = 10)
-  stopifnot(
-    max(abs(r_pred$llr - xl_pred$llr)) < 1e-10,
-    max(abs(r_pred$p_balanced - xl_pred$p_balanced)) < 1e-10,
-    max(abs(triage_r$posterior_c - xl_pred$posterior_c)) < 1e-10,
-    nzchar(excel_spec$excel_lambda_posterior),
-    grepl("LAMBDA\\(", excel_spec$excel_lambda_posterior)
-  )
+  # Verify closed-form parameter table export on single-channel benchmark fits
+  pt_1ch <- export_model_parameter_table(fit_nb, gatekeeper_tier = "primary")
+  stopifnot(nrow(pt_1ch) == 3L, all(c("PV1", "PV2", "PV3") %in% pt_1ch$serotype))
 }
 
-# Verify exact kappa_i = 0 linear boundary inside score_from_exported_params()
-pt_zero_ki <- export_vead044_parameter_table(fit_uni, gatekeeper_tier = "primary") |>
-  mutate(kappa_i = 0.0)
-xl_zero <- score_from_exported_params(pt_zero_ki, "PV2", bg_nonsyn = 10, d_s = 50)
-stopifnot(is.finite(xl_zero$llr), xl_zero$mu_i > xl_zero$mu_c)
-
-# Updated vead044 relative-fitness mechanistic proxy check (on locked 1-ch unified model)
-rf_v2 <- compute_vead044_relative_fitness(tr_dedup, fit_uni)
+# Core deleterious-load mechanistic proxy check (on single-channel baseline fit)
+rf_v2 <- compute_core_deleterious_load_proxy(tr_dedup, fit_uni)
 stopifnot(
-  all(rf_v2$relative_fitness_proxy_vead044 > 0 & rf_v2$relative_fitness_proxy_vead044 <= 1.0 + 1e-12),
-  mean(rf_v2$relative_fitness_proxy_vead044[tr_dedup$y == 1L]) >
-    mean(rf_v2$relative_fitness_proxy_vead044[tr_dedup$y == 0L])
+  all(rf_v2$core_deleterious_load_proxy > 0 & rf_v2$core_deleterious_load_proxy <= 1.0 + 1e-12),
+  mean(rf_v2$core_deleterious_load_proxy[tr_dedup$y == 1L]) >
+    mean(rf_v2$core_deleterious_load_proxy[tr_dedup$y == 0L])
 )
 
 # --- 6. Exact discrete convolution truncation & v2.1 two-channel model -------
@@ -266,11 +236,11 @@ stopifnot(
   all(tr_dedup$core_nonsynonymous_codons >= tr_dedup$y_min_core)
 )
 
-# Verify vectorized .log_p_sum_nb_ge() matches exact brute-force discrete convolution to < 1e-12
+# Verify vectorized log_prob_nb_sum_ge() matches exact brute-force discrete convolution to < 1e-12
 ym_test <- c(0L, 1L, 3L, 6L, 9L)
 mu1_t <- c(1.5, 0.8, 1.2, 2.1, 0.4)
 mu2_t <- c(0.5, 0.3, 0.9, 0.6, 0.2)
-lp_vec <- .log_p_sum_nb_ge(ym_test, mu1_t, 12.0, mu2_t, 8.0)
+lp_vec <- log_prob_nb_sum_ge(ym_test, mu1_t, 12.0, mu2_t, 8.0)
 for (i in seq_along(ym_test)) {
   m <- ym_test[[i]]
   if (m == 0L) {
@@ -289,7 +259,7 @@ for (i in seq_along(ym_test)) {
 }
 
 # Fit v2.1 primary two-channel Core+N-Ag model (GPEI left-truncated, hierarchical kappa_I)
-fit_2ch <- fit_vead044_nb_two_channel(
+fit_2ch <- fit_two_channel_nb_model(
   tr_dedup, serotype_kappa_i = TRUE, use_vdpv_truncation = TRUE, score_channels = "both"
 )
 p2 <- fit_2ch$params
@@ -317,13 +287,13 @@ for (vt in c("PV1", "PV2", "PV3")) {
     nag_exposure = 1.0,
     bg_exposure = 1.0
   )
-  pr_m <- predict_vead044_nb_two_channel(fit_2ch, mono_2ch)
+  pr_m <- predict_two_channel_nb_model(fit_2ch, mono_2ch)
   stopifnot(all(diff(pr_m$llr_core) < 0), all(diff(pr_m$llr) < 0))
 }
 
 extrap_2ch <- audit_extrapolation_grid(
-  list(gen_vead044_nb_core_nag = fit_2ch),
-  list(gen_vead044_nb_core_nag = list(predict = predict_vead044_nb_two_channel)),
+  list(two_channel_core_nag = fit_2ch),
+  list(two_channel_core_nag = list(predict = predict_two_channel_nb_model)),
   gatekeeper_tier = "primary"
 )
 stopifnot(
@@ -332,8 +302,8 @@ stopifnot(
   all(extrap_2ch$p_balanced[extrap_2ch$scenario == "chronic_ivdpv_ds80"] < 0.05)
 )
 
-# Bit-exact parity between predict_vead044_nb_two_channel() and score_from_two_channel_params()
-pt_2ch <- export_vead044_parameter_table(fit_2ch, gatekeeper_tier = "primary")
+# Bit-exact parity between predict_two_channel_nb_model() and score_from_two_channel_params()
+pt_2ch <- export_model_parameter_table(fit_2ch, gatekeeper_tier = "primary")
 parity_2ch <- tibble(
   virus_type = factor(c("PV1", "PV2", "PV3", "PV1", "PV2", "PV3"), levels = c("PV1", "PV2", "PV3")),
   core_nonsynonymous_codons = c(0L, 1L, 2L, 10L, 15L, 16L),
@@ -343,7 +313,7 @@ parity_2ch <- tibble(
   nag_exposure = c(1.0, 1.0, 0.97, 1.0, 0.97, 1.0),
   bg_exposure = c(1.0, 0.97, 0.98, 1.0, 0.96, 0.98)
 )
-r_2ch <- predict_vead044_nb_two_channel(fit_2ch, parity_2ch)
+r_2ch <- predict_two_channel_nb_model(fit_2ch, parity_2ch)
 par_2ch <- score_from_two_channel_params(
   pt_2ch,
   serotype = parity_2ch$virus_type,

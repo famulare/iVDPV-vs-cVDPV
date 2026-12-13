@@ -1,4 +1,4 @@
-"virus_type","compartment","d_s","mu_micro_linear_c","mu_micro_linear_i","mu_micro_sat_c","mu_micro_sat_i","mu_1a_c","mu_1a_i"
+"virus_type","compartment","d_s","mu_micro_linear_c","mu_micro_linear_i","mu_micro_sat_c","mu_micro_sat_i","mu_macro_two_ch_c","mu_macro_two_ch_i"
 "PV1","Core",0,0.121501028364868,0.123418200961263,0.18036419219207,0.173684573547295,0.48326916928461,0.485154818860373
 "PV1","Core",2,0.602763503289096,0.612222361767931,0.816881496679722,0.851970013441978,1.23453669080023,1.27876191668869
 "PV1","Core",5,1.31098974827954,1.33137089222329,1.56327883783428,1.82293276484185,1.67375211650282,1.86881998693317

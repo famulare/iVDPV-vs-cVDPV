@@ -12,10 +12,7 @@ suppressPackageStartupMessages({
   library(scales)
 })
 
-source(file.path("utils", "R", "common.R"))
-source(file.path("utils", "R", "validation.R"))
-source(file.path("utils", "R", "generative_models.R"))
-source(file.path("utils", "R", "scoring_export.R"))
+source(file.path("utils", "R", "classifier_workflow.R"))
 source(file.path("utils", "R", "vdpv_classification.R"))
 
 if (!interactive()) {
@@ -28,8 +25,9 @@ if (!interactive()) {
 out_dir <- file.path("analyses", "paper-figures")
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
-art <- readRDS(file.path("analyses", "genbank-classifier", "classifier_artifacts.rds"))
-meta <- readRDS(file.path("analyses", "genbank-classifier", "processed_reference_meta.rds"))
+cache <- load_or_build_classifier_cache()
+art <- cache$artifacts
+meta <- cache$meta
 tr <- art$training_scores |> filter(!is_technical_replicate)
 n_tr_iso <- nrow(tr)
 n_tr_dedup <- sum(art$training_scores$is_technical_replicate, na.rm = TRUE)
@@ -200,7 +198,7 @@ grid_b <- expand_grid(
   virus_type = factor(c("PV1", "PV2", "PV3"), levels = c("PV1", "PV2", "PV3")),
   d_s = seq(0, 110, by = 1)
 )
-m_b <- .vead044_two_channel_means(
+m_b <- compute_two_channel_expected_counts(
   p, grid_b$d_s, grid_b$virus_type, rep(1, nrow(grid_b)), rep(1, nrow(grid_b)),
   primary_fit$ds_buffer
 )
@@ -290,7 +288,7 @@ ggsave(file.path(out_dir, "Fig1_vp1_biology_and_trajectories.png"), fig1, width 
 # FIGURE 2: Which Individual VP1 Residues Drive Outbreak vs. Chronic Shedding?
 # ==============================================================================
 
-sites_df <- art$site_discovery_1c$sites |>
+sites_df <- art$site_discovery$sites |>
   filter(compartment != "GK") |>
   mutate(
     vt_lbl = factor(vt_labels[virus_type], levels = vt_labels),
@@ -588,7 +586,7 @@ grid_t <- expand_grid(
   d_s = seq(0, 104, by = 0.5),
   d_n_core = seq(0, 22, by = 0.25)
 )
-res_t <- .nb_two_channel_llr_from_params(
+res_t <- compute_two_channel_nb_llr(
   p, grid_t$d_n_core, rep(0, nrow(grid_t)), grid_t$d_s, grid_t$virus_type,
   rep(1, nrow(grid_t)), rep(1, nrow(grid_t)), primary_fit$ds_buffer, score_channels = "core_only"
 )
@@ -858,9 +856,9 @@ table1 <- bind_rows(t1_train, t1_ext) |>
 write.csv(table1, file.path(out_dir, "Table1_dataset_and_vp1_divergence.csv"), row.names = FALSE)
 
 # --- Table 2: Plain-Language Held-Out Triage Performance ----------------------
-loco_ov <- art$loco_overall |> filter(model == "gen_vead044_nb_core_nag")
-loco_ds <- art$loco_ds_binned |> filter(model == "gen_vead044_nb_core_nag")
-chrono_m4 <- art$chronological_holdout |> filter(model == "gen_vead044_nb_core_nag")
+loco_ov <- art$loco_overall |> filter(model == "two_channel_core_nag")
+loco_ds <- art$loco_ds_binned |> filter(model == "two_channel_core_nag")
+chrono_m4 <- art$chronological_holdout |> filter(model == "two_channel_core_nag")
 
 t2_stages <- tr_stage |>
   mutate(ds_bin_key = case_when(

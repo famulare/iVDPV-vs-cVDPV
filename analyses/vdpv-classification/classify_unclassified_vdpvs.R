@@ -11,10 +11,7 @@ suppressPackageStartupMessages({
   library(scales)
 })
 
-source(file.path("utils", "R", "common.R"))
-source(file.path("utils", "R", "validation.R"))
-source(file.path("utils", "R", "generative_models.R"))
-source(file.path("utils", "R", "scoring_export.R"))
+source(file.path("utils", "R", "classifier_workflow.R"))
 source(file.path("utils", "R", "vdpv_classification.R"))
 
 if (!interactive()) {
@@ -27,8 +24,9 @@ if (!interactive()) {
 out_dir <- file.path("analyses", "vdpv-classification")
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
-art <- readRDS(file.path("analyses", "genbank-classifier", "classifier_artifacts.rds"))
-meta <- readRDS(file.path("analyses", "genbank-classifier", "processed_reference_meta.rds"))
+cache <- load_or_build_classifier_cache()
+art <- cache$artifacts
+meta <- cache$meta
 lin_cat <- read_curated_lineage_catalog()
 
 iso_tbl <- classify_unclassified_vdpv_isolates(
@@ -55,7 +53,7 @@ iso_out <- iso_tbl |>
     vp1_recomb_nt_gain, vp1_recomb_residual_nt,
     llr_core, llr_nag, llr, llr_se, llr_lo, llr_hi,
     p_balanced, p_lo, p_hi, p_posterior_gpei_2016_2024,
-    relative_fitness_proxy_vead044, support_flag,
+    core_deleterious_load_proxy, support_flag,
     unscreened_llr, unscreened_p_balanced,
     attribution_tier
   )

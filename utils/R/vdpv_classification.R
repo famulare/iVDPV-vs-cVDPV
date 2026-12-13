@@ -108,7 +108,7 @@ classify_unclassified_vdpv_isolates <- function(meta_scored,
   if (nrow(vdpv) == 0L) stop("No VDPV / VDPV-n rows found in meta_scored.")
 
   # Apply identical collision-safe technical replicate deduplication used in training
-  is_rep <- .flag_curated_technical_replicates(
+  is_rep <- flag_curated_technical_replicates(
     vdpv,
     project_dir = project_dir,
     data_dir = data_dir
@@ -117,7 +117,7 @@ classify_unclassified_vdpv_isolates <- function(meta_scored,
   is_rep[vdpv$is_unresolved_anomaly] <- FALSE
 
   # Compute unscreened counterfactual v2.1 clock score for transparent QC auditing
-  raw_pred <- predict_vead044_nb_two_channel(primary_fit, vdpv)
+  raw_pred <- predict_two_channel_nb_model(primary_fit, vdpv)
 
   vdpv |>
     mutate(
@@ -193,7 +193,7 @@ summarize_unclassified_vdpv_lineages <- function(iso_tbl, lineage_catalog) {
       median_p_lo = if (all(is.na(p_lo))) NA_real_ else median(p_lo, na.rm = TRUE),
       median_p_hi = if (all(is.na(p_hi))) NA_real_ else median(p_hi, na.rm = TRUE),
       median_p_posterior_gpei_2016_2024 = if (all(is.na(p_posterior_gpei_2016_2024))) NA_real_ else median(p_posterior_gpei_2016_2024, na.rm = TRUE),
-      median_relative_fitness_proxy = if (all(is.na(relative_fitness_proxy_vead044))) NA_real_ else median(relative_fitness_proxy_vead044, na.rm = TRUE),
+      median_core_deleterious_load_proxy = if (all(is.na(core_deleterious_load_proxy))) NA_real_ else median(core_deleterious_load_proxy, na.rm = TRUE),
       # Counterfactual unscreened score (for QC recombinant impact table)
       unscreened_median_p_balanced = median(unscreened_p_balanced, na.rm = TRUE),
       unscreened_median_llr = median(unscreened_llr, na.rm = TRUE),
@@ -341,7 +341,7 @@ plot_vdpv_lineage_classification <- function(lineage_tbl, primary_fit, out_path)
     d_s = seq(0, 114, by = 0.5),
     d_n_core = seq(0, 19, by = 0.25)
   )
-  res_t <- .nb_two_channel_llr_from_params(
+  res_t <- compute_two_channel_nb_llr(
     p, grid_t$d_n_core, rep(0, nrow(grid_t)), grid_t$d_s, grid_t$virus_type,
     rep(1, nrow(grid_t)), rep(1, nrow(grid_t)), primary_fit$ds_buffer, score_channels = "core_only"
   )
