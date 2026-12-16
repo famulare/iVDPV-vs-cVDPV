@@ -1,6 +1,6 @@
 # Scoped Reference List & Zotero Pull-and-Skim Checklist
 
-All PubMed-indexed entries in [`docs/references.bib`](references.bib) (`40` total entries: `37` peer-reviewed papers, `1` WHO/GPEI guidance report, and `2` primary data/code repositories) were fetch-verified via NCBI E-utilities and cross-checked read-only against the local Zotero library (`~/Zotero/zotero.sqlite`, `8,432` active items).
+The [bibliography](references.bib) contains 42 peer-reviewed papers, two WHO/GPEI reports, and two data/code repositories (`46` entries total). The Zotero checklist below covers the original 37 papers, followed by subsequent verified additions (§4–5). PubMed-indexed entries were fetch-verified via NCBI E-utilities and cross-checked against the local Zotero library.
 
 ---
 
@@ -46,3 +46,17 @@ All PubMed-indexed entries in [`docs/references.bib`](references.bib) (`40` tota
 
 - **`enterovirus_genbank_curated`** (Release `5.5.0`, commit `04d159b`): https://github.com/famulare/enterovirus-genbank-curated (portal: https://famulare.github.io/enterovirus-genbank-curated/)
 - **`ivdpv_vs_cvdpv_repo`** (v2.1): https://github.com/famulare/iVDPV-vs-cVDPV
+
+## 4. Barcelona wastewater VP1 diversity
+
+**`carcereny2026`** — Carcereny et al. recovered 1,030 VP1 amino-acid haplotypes from one Barcelona wastewater sample linked to a circulating VDPV2 lineage. The dominant haplotype accounted for 66% of reads. We treat the iVDPV2 comparison in Fig. 1N–Q as illustrative because 75 of the 97 structural haplotypes in each panel came from one Slovak sewage episode and six came from wild PV2 comparators. The reported percentages therefore depend heavily on diversity within a single episode. [Paper](https://doi.org/10.1002/imo2.70153) · [Figure data and plotting script](https://github.com/Albertcarce1997/modelling-poliovirus-phenotypic-landscape-/tree/44beaec5add0bc712626f934f6163b28a8eb16f6/Figure1/panelsF-Q)
+
+## 5. Additional Verified *JID*-Outline Citations (Dec 2026)
+
+| Citekey | Citation | Zotero status | Role & verified key facts | Direct link |
+| --- | --- | --- | --- | --- |
+| `minor2012` | Minor (2012) *J Gen Virol* 93(Pt 3):457–474 | In Zotero | Concise endgame/attenuation review alongside `kew2005` & `burns2014` for Discussion Block 4 (Sabin-3 rapid reversion vs. rare cVDPV3 emergence) | [DOI](https://doi.org/10.1099/vir.0.036988-0) · [PMID:22128250](https://pubmed.ncbi.nlm.nih.gov/22128250/) |
+| `cernakova2005` | Cernáková et al. (2005) *Eur J Clin Microbiol Infect Dis* 24(6):438–439 | Not in Zotero | Initial primary isolation report for Slovakia Bratislava sewage `aVDPV2` (`PV2-SVK-2003-1`; pairs with `hovi2013` already in Zotero) | [DOI](https://doi.org/10.1007/s10096-005-1331-9) · [PMID:15931456](https://pubmed.ncbi.nlm.nih.gov/15931456/) |
+| `snider2023` | Snider et al. (2023) *Vaccine* 41(Suppl 1):A58–A69 | In Zotero | Philippines 2019–2020 concurrent `iVDPV2`/`cVDPV2` (remotely linked by `11` shared nt; early Philippines isolates had `13` AA substitutions, high vs. nt divergence; PID origin cannot be excluded) | [PMC10546869](https://pmc.ncbi.nlm.nih.gov/articles/PMC10546869/) |
+| `macklin2020` | Macklin et al. (2020) *MMWR* 69(28):913–917 | In Zotero | Initial MMWR report noting the Philippines August 2019 `iVDPV2` (5-yr-old with complex immune disorder, `7%` VP1 divergence) sharing similar divergence/possible common origin with the 2019–2020 `cVDPV2` outbreak (also summarized in `estivariz2024`) | [PMC7366852](https://pmc.ncbi.nlm.nih.gov/articles/PMC7366852/) |
+| `who2025gcc27` | WHO / GCC (2026) *27th GCC Meeting Summary Report* (Geneva, 26–27 Nov 2025), pp. 20, 23–24 | Official GPEI PDF | Documents Algeria's January 2025 `cVDPV1` AFP case and linked environmental sample genetically linked to an `iVDPV1` spillover from a PID patient (*"first documented instance of a cVDPV1 emergence of presumed iVDPV origin"*) | [PDF](https://polioeradication.org/wp-content/uploads/2026/07/27th-meeting-of-the-Global-Commission-for-the-Certification-of-Eradication-of-Poliomyelitis-26-27-November-2025.pdf) |
