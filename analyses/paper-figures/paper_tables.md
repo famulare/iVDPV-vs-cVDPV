@@ -1,42 +1,59 @@
-# Main Paper Tables (Plain-Language Epidemiological & Virological Edition)
+# Main paper tables
 
-All tables summarize the promoted v2.1 two-channel VP1 classifier (`enterovirus-genbank-curated` Release 5.5.0; 1,914 active training isolates across 103 curated outbreaks/patients, plus 213 canonical unclassified VDPV/VDPV-n lineages) without statistical modeling jargon.
+The v2.1 analysis uses `enterovirus-genbank-curated` Release 5.5.0. Counts below precede the subsets in each table. Dashes mark inapplicable counts.
 
-## Table 1. Global Curated Poliovirus VP1 Dataset and Observed Amino-Acid Divergence by Capsid Region
-
-| Virus Group | Role in Study | Isolates (n) | Independent Lineages | Countries | Synonymous Changes, Median (IQR) | Approx. Age | Gatekeeper AA (Med) | Core AA, Median (IQR) | N-Ag Loop AA, Median (IQR) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Type 1 (PV1) — Outbreak (cVDPV) | Training & out-of-lineage CV |  262 | 10 |  5 | 23 (17–32) | ~2.9 yr | 3 | 2 (2–3) | 1 (1–2) |
-| Type 1 (PV1) — Chronic shedder (iVDPV) | Training & out-of-lineage CV |   55 | 8 |  4 | 16 (13–56) | ~2.0 yr | 3 | 4 (2–9) | 3 (2–4) |
-| Type 2 (PV2) — Outbreak (cVDPV) | Training & out-of-lineage CV | 1377 | 59 | 28 | 13 (7–31) | ~1.6 yr | 1 | 2 (1–3) | 0 (0–1) |
-| Type 2 (PV2) — Chronic shedder (iVDPV) | Training & out-of-lineage CV |   96 | 15 |  9 | 10 (5–41) | ~1.3 yr | 1 | 3 (1–6) | 1 (1–3) |
-| Type 3 (PV3) — Outbreak (cVDPV) | Training & out-of-lineage CV |   53 | 4 |  4 | 6 (5–8) | ~0.8 yr | 2 | 2 (1–3) | 3 (1–3) |
-| Type 3 (PV3) — Chronic shedder (iVDPV) | Training & out-of-lineage CV |   71 | 8 |  5 | 10 (7–14) | ~1.2 yr | 2 | 3 (3–4) | 1 (0–2) |
-| Sabin-like (all 3 types, <VDPV cutoff) | External early-divergence check | 3394 | — | 42 | 0 (0–1) | <0.3 yr | 1 | 0 (0–1) | 0 (0–0) |
-| Unlinked long-term VDPVs (PV2/PV3, >40 syn, non-recomb) | External chronic-shedder check |  138 | 11 |  7 | 100 (97–103) | ~12.5 yr | 1 | 12 (10–13) | 5 (4–6) |
-| All curated unclassified VDPV / VDPV-n (incl. 24 capsid recombs) | Unclassified lineage attribution |  360 | 213 | 32 | 5 (4–10) | ~0.6 yr | 1 | 2 (1–3) | 1 (0–1) |
-
-*Notes: Approximate age assumes ~8 synonymous VP1 codon changes per year (~1% VP1 nucleotide divergence/year; Kew et al. 2005, Jorba et al. 2008). Gatekeepers are literature-anchored Sabin attenuation/suppressor codons (PV1: 88, 90, 99, 106; PV2: 143; PV3: 6, 54). Surface N-Ag loops are aligned across serotypes via `POLIO_unified` (N-Ag1, N-Ag2, N-Ag3a minus gatekeepers; ~28–31 codons); Structural Core is all remaining VP1 codons (~267–270 codons). Training isolates exclude 53 confirmed same-isolate/re-sequencing technical replicates (`REP-*`, `TECH-*`, and `ISO-*` twins within ≤2 nt). Unclassified VDPV/VDPV-n totals exclude 14 technical replicates and 1 upstream unresolved deposit-swap anomaly (`KX162715`).*
-
-## Table 2. Out-of-Sample Triage Performance on Unseen Outbreaks and Chronic-Shedder Patients
-
-| Section | Stratum | Isolates | Lineages | Clear Call (>=2:1) | Accuracy When Called | Flagged Uncertain | Episode AUC |
+| Dataset | Records | Technical duplicates | Held unresolved | Active isolates | Distinct lineages | QC exclusions (isolates) | QC exclusions (lineages) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| By evolutionary age | Very early (0–5 syn; <9 mo) |  209 | 32 | 10% | 100% | 90% | 0.69 |
-| By evolutionary age | Early (6–10 syn; 9–16 mo) |  556 | 62 | 10.8% | 93.3% | 89.2% | 0.77 |
-| By evolutionary age | Intermediate (11–20 syn; 1.5–2.5 yr) |  395 | 58 | 51.6% | 95.1% | 48.4% | 0.79 |
-| By evolutionary age | Established (21–40 syn; 2.5–5 yr) |  607 | 22 | 77.8% | 79% | 22.2% | 0.98 |
-| By evolutionary age | Long-term (>40 syn; >5 yr) |  147 | 11 | 98% | 99.3% | 2% | 1.00 |
-| By serotype | Type 1 (PV1) |  317 | 17 | 54.3% | 91.9% | 45.7% | 0.83 |
-| By serotype | Type 2 (PV2) | 1473 | 74 | 45.3% | 85.2% | 54.7% | 0.79 |
-| By serotype | Type 3 (PV3)* |  124 | 12 | 50% | 98.4% | 50% | 0.61 |
-| By serotype | All serotypes combined | 1914 | 103 | 47.1% | 87.3% | 52.9% | 0.81 |
-| External & forward checks | Forward time split (new lineages > 2016) | 1058 | 46 | — | — | — | 0.70 |
-| External & forward checks | Unlinked long-term VDPVs (>5 yr, non-recomb) |  138 | 11 | 97.1% | 96.3% | 2.9% | 95% iVDPV-like |
+| Labeled | 1967 | 53 | 0 | 1914 | 103 | 3 | — |
+| Unclassified |  375 | 14 | 1 |  360 | 213 | 25 | 24 |
+| Sabin-like | 3394 | — | — | 3394 | — | — | — |
 
-*Notes: Evaluated strictly via leave-one-lineage-out cross-validation across all 103 curated training lineages (each held-out outbreak or patient is completely unseen during training). A 'Clear Call' requires at least 2:1 sequence odds (≤33% or ≥67% balanced score); isolates inside 33–67% are explicitly flagged 'Uncertain' so field teams are not overconfident on young detections. \*Type 3 includes only 4 independent curated cVDPV3 outbreaks and 8 iVDPV3 patients and is explicitly annotated as limited reference support. In the 21–40 synonymous bin, 73% of incorrect calls stem from a single unusually substituted West African cVDPV2 lineage (`PV2-NIE-JIS-1`), which still remains cVDPV-favored once combined with the Type 2 GPEI baseline prior (86%).*
+Training retained 20 epidemiologically linked isolates below the VDPV threshold. Labeled QC failures remain in held-out denominators and cannot receive supported calls. Unclassified QC exclusions apply to whole lineages. The unresolved record `KX162715` contributes to neither attribution nor validation.
 
-## Table 3. Practical Surveillance Triage Reference: Combining VP1 Sequence Signal with Epidemiological Context
+Figure 3 includes all 3,394 held-out Sabin-like scores. The early trajectory diagnostic restricts this set to 3,382 records with ≤5.5 synonymous changes. The Sabin-like set has no cVDPV or iVDPV labels.
+
+## Table 1. Dataset and VP1 divergence
+
+| Virus Group | Role in Study | Isolates (n) | Distinct Lineages | Countries | Synonymous Changes, Median (IQR) | Approx. Age | Gatekeeper AA (Med) | Core AA, Median (IQR) | N-Ag Loop AA, Median (IQR) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Type 1 (PV1) cVDPV | Training and held-out validation |  262 | 10 |  5 | 23 (17–32) | ~2.9 yr | 3 | 2 (2–3) | 1 (1–2) |
+| Type 1 (PV1) iVDPV | Training and held-out validation |   55 | 8 |  4 | 16 (13–56) | ~2.0 yr | 3 | 4 (2–9) | 3 (2–4) |
+| Type 2 (PV2) cVDPV | Training and held-out validation | 1377 | 59 | 28 | 13 (7–31) | ~1.6 yr | 1 | 2 (1–3) | 0 (0–1) |
+| Type 2 (PV2) iVDPV | Training and held-out validation |   96 | 15 |  9 | 10 (5–41) | ~1.3 yr | 1 | 3 (1–6) | 1 (1–3) |
+| Type 3 (PV3) cVDPV | Training and held-out validation |   53 | 4 |  4 | 6 (5–8) | ~0.8 yr | 2 | 2 (1–3) | 3 (1–3) |
+| Type 3 (PV3) iVDPV | Training and held-out validation |   71 | 8 |  5 | 10 (7–14) | ~1.2 yr | 2 | 3 (3–4) | 1 (0–2) |
+| Sabin-like | External score distribution | 3394 | — | 42 | 0 (0–1) | — | 1 | 0 (0–1) | 0 (0–0) |
+| Unclassified VDPV / VDPV-n | All active isolates including QC exclusions |  360 | 213 | 29 | 10 (5–98) | — | 1 | 3 (2–11) | 1 (0–4) |
+| Unclassified subset, >40 synonymous changes | Descriptive comparison after QC |  135 | 11 |  7 | 100 (97–103) | ~12.5 yr | 1 | 12 (10–13) | 5 (4–6) |
+
+Medians and interquartile ranges (IQR) describe isolates throughout. The last row is a subset of the preceding row. The six labeled rows count 104 lineage–class pairs in 103 distinct lineages. USA 2005 (`PV1-USA-2005-1`) contributes to both PV1 classes and was held out as one group.
+
+Approximate ages assume eight synonymous VP1 codon changes per year (Kew et al. 2005, Jorba et al. 2008). We omit age for the Sabin-like group with zero median divergence and for the group that includes QC exclusions. Countries use isolate metadata. AA counts include in-frame deletions. Gatekeepers are reported separately from the N-Ag loops and the remaining structural Core.
+
+## Table 2. Held-out coverage, accuracy among supported calls and discrimination
+
+| Stratum | Isolates | Lineages | ≥2:1 incl. QC (lineages) | QC failures | <2:1 after QC | ≥2:1 indeterminate after QC | Supported / all | Lineages with support | Correct / supported | Episode AUC |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0–5 syn. |  209 |  32 | 21 (3) | 0 | 188 | 20 | 1/209 (0.5%) | 1 | 1/1 | 0.6907 |
+| >5 to 10 syn. |  556 |  62 | 60 (13) | 0 | 496 | 31 | 29/556 (5.2%) | 10 | 25/29 (86.2%) | 0.7653 |
+| >10 to 20 syn. |  395 |  58 | 204 (36) | 2 | 190 | 31 | 172/395 (43.5%) | 33 | 167/172 (97.1%) | 0.7936 |
+| >20 to 40 syn. |  607 |  22 | 472 (18) | 1 | 135 | 59 | 412/607 (67.9%) | 17 | 364/412 (88.3%) | 0.9754 |
+| >40 syn. |  147 |  11 | 144 (11) | 0 | 3 | 3 | 141/147 (95.9%) | 11 | 141/141 (100.0%) | 0.9999 |
+| PV1 |  317 |  17 | 172 (9) | 0 | 145 | 35 | 137/317 (43.2%) | 8 | 131/137 (95.6%) | 0.8269 |
+| PV2 | 1473 |  74 | 667 (38) | 3 | 805 | 54 | 611/1473 (41.5%) | 38 | 560/611 (91.7%) | 0.7917 |
+| PV3 |  124 |  12 | 62 (7) | 0 | 62 | 55 | 7/124 (5.6%) | 2 | 7/7 (100.0%) | 0.6139 |
+| All serotypes | 1914 | 103 | 901 (54) | 3 | 1012 | 144 | 755/1914 (39.4%) | 48 | 698/755 (92.5%) | 0.8094 |
+| First observed after 2016 | 1058 |  46 | — | — | — | — | — | — | — | 0.7002 |
+
+The first nine rows use leave-one-lineage-out validation. Synonymous change counts can be fractional after adjustment for coverage. Parentheses in the ≥2:1 column count contributing lineages before QC. The four mutually exclusive isolate outcomes are QC failure, below 2:1, indeterminate despite ≥2:1 and supported.
+
+Supported calls have a moderate or strong `loco_support_flag`. This requires a QC pass, at least five synonymous changes, sequence odds of at least 2:1 and a 95% interval excluding even odds. PV3 flags retain `pv3_limited_support` (4 cVDPV and 8 iVDPV lineages). Of 901 scores at ≥2:1, 144 were indeterminate and 2 failed QC.
+
+At 0–5 changes, PV3 accounted for 21 of 21 scores reaching 2:1, including 17 from one lineage. The support criteria retained 1 call. This bin provides too little evidence to estimate accuracy among supported calls reliably. At >20 to 40 changes, 37 of 48 errors among supported calls came from `PV2-NIE-JIS-1`.
+
+Coverage and conditional accuracy count isolates. Episode AUC uses all held-out scores, weighting each isolate by the inverse of its full lineage–class size, including within bins. A lineage can contribute to several bins. The last row reports the separate chronological holdout, which has no tabulated call counts.
+
+## Table 3. Combining sequence evidence with epidemiological context
 
 | Sequence Signal Tier | Sequence Odds | Concrete VP1 Example (Type 2) | Balanced (50%) | PV2 GPEI (86%) | PV1 GPEI (36%) | PV3 GPEI (12%) | Suggested Surveillance Action |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -46,11 +63,11 @@ All tables summarize the promoted v2.1 two-channel VP1 classifier (`enterovirus-
 | Moderate iVDPV signal | 3:1 iVDPV | 8–9 Core AA changes at ~4 yr (30 syn, 0 N-Ag) | 25% | 67% | 16% | 4% | Leans toward chronic shedding; initiate PID search alongside standard response |
 | Strong iVDPV signal | >= 10:1 iVDPV | >= 10 Core AA changes at ~4 yr (30 syn, 0 N-Ag) | 9% | 38% | 5% | 1% | Strong intrahost signature; investigate chronic PID shedder (keep surveillance alert) |
 
-*Notes: Baseline setting priors are derived from published 2016–mid-2024 GPEI cVDPV emergence counts (Bigouette et al. MMWR 2023; Namageyo-Funa et al. MMWR 2024; Peak et al. Vaccines 2024) and the WHO Global iVDPV Registry (Estívariz et al. Pathogens 2024): PV2 98/114 (86%), PV1 12/33 (36%), PV3 4/34 (12%). The sequence score is strictly directional evidence conditional on synonymous divergence and should be integrated with field epidemiology, vaccination coverage, and surveillance context rather than used as a standalone trigger to stand down outbreak response.*
+The baseline scenarios use 2016–mid-2024 GPEI emergence counts (Bigouette et al. 2023, Namageyo-Funa et al. 2024, Peak et al. 2024) and the WHO Global iVDPV Registry (Estívariz et al. 2024). The cVDPV fractions are 98/114 for PV2, 12/33 for PV1 and 4/34 for PV3. Local epidemiology and sampling may differ.
 
-## Table 4. Lineage-Level Classification of Historically Unclassified VDPV / VDPV-n Detections (n = 213 Lineages)
+## Table 4. Descriptive sequence evidence in unclassified lineages
 
-| Attribution Tier (Lineage Median) | PV1 | PV2 | PV3 | Total | Share |
+| Median score tier or QC exclusion | PV1 | PV2 | PV3 | Total | Share |
 | --- | --- | --- | --- | --- | --- |
 | Strong cVDPV-like (≥10:1) |  0 |   1 |  0 |   1 | 0.5% |
 | Moderate cVDPV-like (2:1–10:1) |  0 |   6 |  2 |   8 | 3.8% |
@@ -59,4 +76,8 @@ All tables summarize the promoted v2.1 two-channel VP1 classifier (`enterovirus-
 | Strong iVDPV-like (≥10:1) |  0 |   4 |  2 |   6 | 2.8% |
 | Excluded: VP1 capsid recombinant (QC) |  0 |   1 | 23 |  24 | 11.3% |
 
-*Notes: Summarizes all 213 canonical curated unclassified `VDPV` / `VDPV-n` lineages (`360` active complete-VP1 isolates after deduplicating 14 technical replicates; excludes 1 upstream unresolved anomaly `KX162715`). Twenty-four lineages (23/38 PV3 = `S3/S2` 3'-VP1 crossovers + 1 PV2 `S2/S3` penta-recombinant `PV2-CHN-1997-1`) are gated out by our sequence-level intertypic capsid recombination QC screen (`qc_fail_vp1_capsid_recombinant`), preventing 17 false `cVDPV` alarms on predominantly Sabin-like recombinants. Among non-recombinant lineages (`n = 189`), all 6 classic European/Israeli long-term chronic sewage shedders score Strong `iVDPV`-like (0–9%), while the documented Russian orphanage transmission cluster (`PV3-RUS-2014-1`) and Peru 1983 (`PV2-PER-1983-1`) score `cVDPV`-like (79% and 97%). Full lineage-by-lineage details appear in `analyses/vdpv-classification/vdpv_classification_summary.md`.*
+Of 189 scored lineages, 23 reached 2:1 in either direction on the median balanced score. Tiers summarize point estimates and do not apply the isolate support rule in Table 2 of the paper. For 8 of those 23 lineages, the median lower and upper endpoints of the isolate 95% intervals span 50%. These endpoints do not form a lineage confidence interval.
+
+QC excluded 24 lineages. Without screening, 17 would have reached 2:1 in the cVDPV direction. Their true classes are unknown. See the [lineage report](../vdpv-classification/vdpv_classification_summary.md) for the individual scores.
+
+**Figure 3B.** The raw diagnostic (`ood_env_vdpv_audit.csv`, ≥40 synonymous changes) counts 138 records. Removing 3 technical duplicates leaves 135 active isolates, all with >40 changes. Of these, 107 came from a single Slovakian lineage. At 2:1, 128/135 isolates favored iVDPV. Using one median per lineage gives 7/11 iVDPV-like, 2/11 cVDPV-like and 2/11 below 2:1. These are descriptive comparisons without reference labels.

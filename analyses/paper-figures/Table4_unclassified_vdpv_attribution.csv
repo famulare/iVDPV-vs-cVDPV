@@ -1,4 +1,4 @@
-"Attribution Tier (Lineage Median)","PV1","PV2","PV3","Total","Share"
+"Median score tier or QC exclusion","PV1","PV2","PV3","Total","Share"
 "Strong cVDPV-like (≥10:1)",0,1,0,1,"0.5%"
 "Moderate cVDPV-like (2:1–10:1)",0,6,2,8,"3.8%"
 "Uncertain / Too early (<2:1)",12,146,8,166,"77.9%"

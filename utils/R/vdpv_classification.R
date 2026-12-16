@@ -245,11 +245,22 @@ summarize_unclassified_vdpv_lineages <- function(iso_tbl, lineage_catalog) {
   lin_summary
 }
 
+# The attribution tiers summarize point estimates, independently of isolate support.
+lineage_evidence_note <- function(scored) {
+  directional <- scored |> filter(is_clear_call)
+  spans_half <- with(directional, median_p_lo <= 0.5 & median_p_hi >= 0.5)
+  sprintf(paste(
+    "Of %d scored lineages, %d reached 2:1 in either direction on the median balanced score.",
+    "Tiers summarize point estimates and do not apply the isolate support rule in Table 2 of the paper.",
+    "For %d of those %d lineages, the median lower and upper endpoints of the isolate 95%% intervals span 50%%.",
+    "These endpoints do not form a lineage confidence interval."
+  ), nrow(scored), nrow(directional), sum(spans_half), nrow(directional))
+}
+
 plot_vdpv_lineage_classification <- function(lineage_tbl, primary_fit, out_path) {
   SYN_PER_YEAR <- 8.0
   vt_labels <- c(PV1 = "Type 1 (PV1)", PV2 = "Type 2 (PV2)", PV3 = "Type 3 (PV3)")
 
-  # Canonical 213 grouped lineages (exclude the 1 upstream unresolved anomaly from main panels; footnote it)
   canon <- lineage_tbl |> filter(!is_unresolved_anomaly)
   n_canon <- nrow(canon)
   n_recomb <- sum(canon$is_vp1_capsid_recombinant)
@@ -264,7 +275,7 @@ plot_vdpv_lineage_classification <- function(lineage_tbl, primary_fit, out_path)
     "Excluded: VP1 capsid recombinant (QC)" = "#8D6E63"
   )
 
-  # Panel A: Horizontal 100% stacked breakdown of all 213 canonical lineages by serotype
+  # Panel A: Lineage evidence by serotype
   bar_df <- canon |>
     mutate(
       vt_lbl = factor(vt_labels[as.character(virus_type)], levels = rev(vt_labels)),
@@ -284,9 +295,9 @@ plot_vdpv_lineage_classification <- function(lineage_tbl, primary_fit, out_path)
       n_i = sum(attribution_tier %in% c("Strong iVDPV-like (≥10:1)", "Moderate iVDPV-like (2:1–10:1)")),
       n_u = sum(attribution_tier == "Uncertain / Too early (<2:1)"),
       n_r = sum(attribution_tier == "Excluded: VP1 capsid recombinant (QC)"),
-      lbl = sprintf("%d lineages: %d cVDPV-like | %d uncertain | %d iVDPV-like%s",
+      lbl = sprintf("%d total   •   %d cVDPV-like   •   %d uncertain   •   %d iVDPV-like%s",
                     tot, n_c, n_u, n_i,
-                    if_else(n_r > 0L, sprintf(" | %d capsid recomb (QC)", n_r), "")),
+                    if_else(n_r > 0L, sprintf("   •   %d QC", n_r), "")),
       .groups = "drop"
     )
 
@@ -324,8 +335,8 @@ plot_vdpv_lineage_classification <- function(lineage_tbl, primary_fit, out_path)
     labs(
       x = "Share of canonical unclassified VDPV / VDPV-n lineages",
       y = NULL,
-      title = sprintf("A. Sequence-based attribution across all %d curated unclassified VDPV lineages", n_canon),
-      subtitle = sprintf("%d lineages are QC-excluded as intra-VP1 intertypic capsid recombinants (23/38 PV3 = S3/S2 + 1 PV2 = S2/S3); %d non-recombinant lineages scored", n_recomb, n_scored)
+      title = sprintf("A. Sequence evidence in %d historically unclassified VDPV lineages", n_canon),
+      subtitle = sprintf("QC excluded %d capsid recombinant lineages. The other %d are grouped by median balanced score, regardless of isolate support flags.", n_recomb, n_scored)
     ) +
     theme_v +
     theme(
@@ -334,7 +345,7 @@ plot_vdpv_lineage_classification <- function(lineage_tbl, primary_fit, out_path)
     ) +
     guides(fill = guide_legend(nrow = 2, byrow = TRUE))
 
-  # Panel B: Core AA vs. Synonymous divergence map for all 189 non-recombinant lineages
+  # Panel B: Core-only background with two-channel scores for the observed lineages
   p <- primary_fit$params
   grid_t <- expand_grid(
     virus_type = factor(c("PV1", "PV2", "PV3"), levels = c("PV1", "PV2", "PV3")),
@@ -370,31 +381,25 @@ plot_vdpv_lineage_classification <- function(lineage_tbl, primary_fit, out_path)
     )
 
   # Landmark callouts across serotypes (non-overlapping curated coordinates; dynamic scores)
-  rus_pct <- round(100 * pts$median_p_balanced[pts$lineage_group_id == "PV3-RUS-2014-1"][[1L]])
   lm_specs <- tribble(
-    ~lineage_group_id, ~lbl_prefix,                  ~x_lbl, ~y_lbl,
-    "PV1-GRC-1997-1",  "Greece 1997\n(sewage,",        48,    1.9,
-    "PV2-PER-1983-1",  "Peru 1983\n(",                 48,    1.2,
-    "PV2-ISR-2006-1",  "Israel Grp 2\n(sewage,",       80,    2.0,
-    "PV2-BRA-2014-1",  "Brazil 2014\n(seaport,",       86,    5.1,
-    "PV2-SVK-2003-1",  "Slovakia 2003\n(n=107,",       56,   11.6,
-    "PV2-ISR-1998-1",  "Israel 1998\n(sewage,",        55,   15.0,
-    "PV2-EST-2008-1",  "Estonia 2008\n(sewage,",       64,   17.8,
-    "PV3-RUS-2014-1",  "Russia 2014*\norphanage (",    64,    1.9,
-    "PV3-FIN-2009-1",  "Finland 2009\n(sewage,",       58,   14.2,
-    "PV3-EST-2002-1",  "Estonia 2002\n(sewage,",       62,    9.2
+    ~lineage_group_id, ~place,           ~x_lbl, ~y_lbl,
+    "PV1-GRC-1997-1",  "Greece 1997",        48,    1.9,
+    "PV2-PER-1983-1",  "Peru 1983",          48,    1.2,
+    "PV2-ISR-2006-1",  "Israel Group 2",     80,    2.0,
+    "PV2-BRA-2014-1",  "Brazil 2014",        86,    5.1,
+    "PV2-SVK-2003-1",  "Slovakia 2003",      56,   11.6,
+    "PV2-ISR-1998-1",  "Israel 1998",        55,   15.0,
+    "PV2-EST-2008-1",  "Estonia 2008",       64,   17.8,
+    "PV3-RUS-2014-1",  "Russia 2014",        64,    1.9,
+    "PV3-FIN-2009-1",  "Finland 2009",       58,   14.2,
+    "PV3-EST-2002-1",  "Estonia 2002",       62,    9.2
   )
 
   lm_df <- pts |>
     inner_join(lm_specs, by = "lineage_group_id") |>
-    mutate(
-      pct_str = if_else(lineage_group_id == "PV2-PER-1983-1",
-                        sprintf("%.0f%% cVDPV)", 100 * median_p_balanced),
-                        sprintf(" %.0f%%)", 100 * median_p_balanced)),
-      pct_str = if_else(lineage_group_id == "PV3-RUS-2014-1",
-                        sprintf("%.0f%%)", 100 * median_p_balanced), pct_str),
-      lbl = paste0(lbl_prefix, pct_str)
-    )
+    mutate(lbl = sprintf("%s\n%s  (n = %d)", place,
+                         if_else(median_p_balanced < 0.005, "<1%", sprintf("%.0f%%", 100 * median_p_balanced)),
+                         n_isolates_active))
 
   # Also show QC-excluded recombinants as brown X marks + clean PV3 callout
   rec_pts <- canon |>
@@ -404,7 +409,7 @@ plot_vdpv_lineage_classification <- function(lineage_tbl, primary_fit, out_path)
   recomb_callout <- tibble(
     vt_lbl = factor("Type 3 (PV3)", levels = vt_labels),
     x = 30, y = 6.9,
-    lbl = "23 S3/S2 capsid\nrecombinants (QC)"
+    lbl = sprintf("%d capsid\nrecombinants (QC)", sum(rec_pts$virus_type == "PV3"))
   )
 
   p_b <- ggplot() +
@@ -447,7 +452,7 @@ plot_vdpv_lineage_classification <- function(lineage_tbl, primary_fit, out_path)
       ),
       name = "Core map zone"
     ) +
-    scale_color_manual(values = tier_cols[1:5], name = "Lineage call") +
+    scale_color_manual(values = tier_cols[1:5], name = "Median score tier") +
     scale_shape_manual(
       values = c("Environmental / sewage" = 15, "AFP / clinical" = 16, "Healthy / unspecified" = 17),
       name = "Surveillance stream"
@@ -461,8 +466,8 @@ plot_vdpv_lineage_classification <- function(lineage_tbl, primary_fit, out_path)
     labs(
       x = "Lineage median synonymous VP1 codon changes",
       y = "Lineage median Core AA changes",
-      title = "B. Unclassified VDPV lineages on the Core triage plane (brown × = QC-excluded capsid recombinants)",
-      subtitle = sprintf("Each point = one canonical lineage (size reflects isolate count). *Russia 2014 orphanage VDPV3 scores %d%% cVDPV-like via genuine N-Ag3a (N288D/D290N) + M105T point mutations", rus_pct)
+      title = "B. Lineage medians on the Core map",
+      subtitle = "Background shading uses the Core alone. Point colors and percentages show the two-channel balanced cVDPV score (50% = even odds).\nEach point represents one lineage. Size increases with isolate count up to 20. Brown crosses mark QC exclusions. Type 3 has limited reference data."
     ) +
     theme_v +
     theme(
@@ -482,6 +487,15 @@ plot_vdpv_lineage_classification <- function(lineage_tbl, primary_fit, out_path)
   invisible(fig)
 }
 
+lineage_tier_counts <- function(canon) {
+  canon |>
+    count(virus_type, attribution_tier, name = "n_lin") |>
+    pivot_wider(names_from = virus_type, values_from = n_lin, values_fill = 0L) |>
+    arrange(match(as.character(attribution_tier), VDPV_TIER_LEVELS)) |>
+    mutate(Total = PV1 + PV2 + PV3, Share = sprintf("%.1f%%", 100 * Total / sum(Total))) |>
+    dplyr::rename(`Median score tier or QC exclusion` = attribution_tier)
+}
+
 write_vdpv_classification_report <- function(iso_tbl, lineage_tbl, out_md_path, source_manifest = list()) {
   df_to_md <- function(df) {
     if (nrow(df) == 0L) return("*None.*")
@@ -496,13 +510,7 @@ write_vdpv_classification_report <- function(iso_tbl, lineage_tbl, out_md_path, 
   recomb <- canon |> filter(is_vp1_capsid_recombinant)
   unres <- lineage_tbl |> filter(is_unresolved_anomaly)
 
-  # Table 1: Breakdown by Serotype x Attribution Tier (canonical tier order)
-  t_tier <- canon |>
-    count(virus_type, attribution_tier, name = "n_lin") |>
-    pivot_wider(names_from = virus_type, values_from = n_lin, values_fill = 0L) |>
-    arrange(match(as.character(attribution_tier), VDPV_TIER_LEVELS)) |>
-    mutate(Total = PV1 + PV2 + PV3, Share = sprintf("%.1f%%", 100 * Total / sum(Total))) |>
-    dplyr::rename(`Attribution Tier (Lineage Median)` = attribution_tier)
+  t_tier <- lineage_tier_counts(canon)
 
   # Table 2: Non-recombinant lineages by Surveillance Stream x Attribution Tier
   t_stream <- scored |>
@@ -525,11 +533,16 @@ write_vdpv_classification_report <- function(iso_tbl, lineage_tbl, out_md_path, 
     arrange(desc(Total)) |>
     dplyr::rename(`Surveillance Stream` = stream_grp)
 
-  # Table 3: All iVDPV-like lineages (Strong + Moderate)
-  t_ivdpv <- scored |>
-    filter(attribution_tier %in% c("Strong iVDPV-like (≥10:1)", "Moderate iVDPV-like (2:1–10:1)")) |>
+  pct <- function(p) {
+    case_when(p < 0.001 ~ "<0.1%", p > 0.999 ~ ">99.9%", TRUE ~ sprintf("%.1f%%", 100 * p))
+  }
+
+  # Both directions use the same descriptive summaries.
+  directional <- scored |>
+    filter(is_clear_call) |>
     arrange(median_p_balanced) |>
     transmute(
+      balanced = median_p_balanced,
       Lineage = lineage_group_id,
       Type = as.character(virus_type),
       Country = primary_country,
@@ -540,32 +553,14 @@ write_vdpv_classification_report <- function(iso_tbl, lineage_tbl, out_md_path, 
       `n (active)` = n_isolates_active,
       `d_s (approx yr)` = sprintf("%.1f (~%.1f yr)", d_s_median, approx_age_yr_median),
       `Core / N-Ag AA` = sprintf("%.1f / %.1f", d_n_core_median, d_n_nag_median),
-      `cVDPVness (95% CI)` = sprintf("%.1f%% (%.1f–%.1f%%)", 100 * median_p_balanced, 100 * median_p_lo, 100 * median_p_hi),
-      `GPEI Post.` = sprintf("%.1f%%", 100 * median_p_posterior_gpei_2016_2024),
+      `Median LLR (Core / N-Ag)` = sprintf("%+.2f (%+.2f / %+.2f)", median_llr, median_llr_core, median_llr_nag),
+      `Balanced score (median endpoints)` = sprintf("%s (%s to %s)", pct(median_p_balanced), pct(median_p_lo), pct(median_p_hi)),
+      `GPEI scenario` = pct(median_p_posterior_gpei_2016_2024),
       Tier = as.character(attribution_tier),
       Label = display_label
     )
-
-  # Table 4: All cVDPV-like lineages (Strong + Moderate)
-  t_cvdpv <- scored |>
-    filter(attribution_tier %in% c("Strong cVDPV-like (≥10:1)", "Moderate cVDPV-like (2:1–10:1)")) |>
-    arrange(desc(median_p_balanced)) |>
-    transmute(
-      Lineage = lineage_group_id,
-      Type = as.character(virus_type),
-      Country = primary_country,
-      Years = if_else(is.na(first_year_obs), "—",
-                      if_else(first_year_obs == last_year_obs, as.character(first_year_obs),
-                              paste0(first_year_obs, "–", last_year_obs))),
-      Stream = surveillance_stream,
-      `n (active)` = n_isolates_active,
-      `d_s (approx yr)` = sprintf("%.1f (~%.1f yr)", d_s_median, approx_age_yr_median),
-      `Core / N-Ag AA` = sprintf("%.1f / %.1f", d_n_core_median, d_n_nag_median),
-      `LLR (Core / N-Ag)` = sprintf("%+.2f (%+.2f / %+.2f)", median_llr, median_llr_core, median_llr_nag),
-      `cVDPVness (95% CI)` = sprintf("%.1f%% (%.1f–%.1f%%)", 100 * median_p_balanced, 100 * median_p_lo, 100 * median_p_hi),
-      `GPEI Post.` = sprintf("%.1f%%", 100 * median_p_posterior_gpei_2016_2024),
-      Label = display_label
-    )
+  t_ivdpv <- directional |> filter(balanced <= 1/3) |> select(-balanced)
+  t_cvdpv <- directional |> filter(balanced >= 2/3) |> arrange(desc(balanced)) |> select(-balanced)
 
   # Table 5: All QC-excluded intra-VP1 intertypic capsid recombinants
   t_recomb <- recomb |>
@@ -577,7 +572,7 @@ write_vdpv_classification_report <- function(iso_tbl, lineage_tbl, out_md_path, 
       `n (active)` = n_isolates_active,
       `Recombination Tract` = recomb_summary,
       `Apparent d_s / Core / N-Ag` = sprintf("%.0f / %.0f / %.0f", d_s_median, d_n_core_median, d_n_nag_median),
-      `Unscreened Clock Call` = sprintf("%.1f%% cVDPV-like", 100 * unscreened_median_p_balanced),
+      `Unscreened balanced score` = pct(unscreened_median_p_balanced),
       Label = display_label
     )
 
@@ -590,96 +585,66 @@ write_vdpv_classification_report <- function(iso_tbl, lineage_tbl, out_md_path, 
       Type = as.character(virus_type),
       Country = primary_country,
       `n (active)` = n_isolates_active,
-      `d_s range` = sprintf("%.0f → %.0f", d_s_min, d_s_max),
-      `Earliest Score` = sprintf("%.1f%%", 100 * earliest_p_balanced),
-      `Median Score` = sprintf("%.1f%%", 100 * median_p_balanced),
-      `Latest Score` = sprintf("%.1f%%", 100 * latest_p_balanced),
-      `Final Tier` = as.character(attribution_tier)
+      `d_s range` = sprintf("%.1f–%.1f", d_s_min, d_s_max),
+      `First score` = pct(earliest_p_balanced),
+      `Median score` = pct(median_p_balanced),
+      `Last score` = pct(latest_p_balanced),
+      `Median tier` = as.character(attribution_tier)
     )
 
-  n_unscreened_false_c <- sum(recomb$unscreened_median_p_balanced >= 2 / 3)
-  n_recomb_sabin_resid <- sum(recomb$recomb_residual_nt_med < 10, na.rm = TRUE)
-
   lines <- c(
-    "# Unclassified VDPV / VDPV-n Lineage Classification Report (v2.1)",
+    "# Sequence evidence in historically unclassified VDPV and VDPV-n lineages",
     "",
-    sprintf(
-      "**Data lock:** `enterovirus-genbank-curated` Release `%s` (`%s`, canonical `vdpv_lineage_group` on `main`).  ",
-      source_manifest$release_version %||% "5.5.0",
-      source_manifest$curated_repo_commit %||% "main"
-    ),
-    "**Model:** Promoted v2.1 two-channel Core + N-Ag `vead044` saturating Negative Binomial classifier (`103` training lineages, `1,914` active training isolates).",
+    sprintf("The v2.1 two-channel model summarizes `enterovirus-genbank-curated` Release %s. The balanced score gives cVDPV and iVDPV equal prior weight. Higher scores favor cVDPV and 50%% indicates even odds. All attributions remain provisional.", source_manifest$release_version %||% "5.5.0"),
     "",
-    "## 1. Exact Denominator & QC Accounting",
+    "## 1. Records and exclusions",
     "",
-    sprintf("- **Complete-VP1 curated `VDPV` / `VDPV-n` isolates:** `%d` total (`%d` `VDPV` + `%d` `VDPV-n`).",
-            nrow(iso_tbl),
-            sum(as.character(iso_tbl$poliovirus_classification) == "VDPV"),
-            sum(as.character(iso_tbl$poliovirus_classification) == "VDPV-n")),
-    sprintf("- **Upstream unresolved anomaly (held out explicitly):** `%d` isolate (`%s`, deposit-swap / unresolved lineage in upstream curation).",
-            nrow(unres),
-            if (nrow(unres) > 0L) paste(unres$earliest_accession, collapse = ", ") else "none"),
-    sprintf("- **Confirmed same-isolate / re-sequencing technical duplicates deduplicated:** `%d` isolates (`TECH-*` / `ISO-*` twins within ≤2 nt) → **`%d` active isolates across `%d` canonical curated lineages** (`PV1`: %d, `PV2 VDPV`: %d, `PV2 VDPV-n`: %d, `PV3`: %d).",
-            sum(iso_tbl$is_technical_replicate),
-            sum(!iso_tbl$is_technical_replicate & !iso_tbl$is_unresolved_anomaly),
-            nrow(canon),
-            sum(canon$virus_type == "PV1"),
-            sum(canon$virus_type == "PV2" & canon$poliovirus_classification == "VDPV"),
-            sum(canon$virus_type == "PV2" & canon$poliovirus_classification == "VDPV-n"),
-            sum(canon$virus_type == "PV3")),
-    sprintf("- **Intra-VP1 intertypic capsid recombinants gated out by QC (`qc_fail_vp1_capsid_recombinant`):** **`%d` lineages (`%d` active isolates)** — `%d / %d` (**%.1f%%**) of all unclassified `PV3` lineages (`S3/S2` 3'-VP1 crossovers) plus `1` `PV2` penta-recombinant (`PV2-CHN-1997-1`, `S2/S3`).",
+    sprintf("Of %d complete-VP1 records (%d VDPV and %d VDPV-n), %d were technical duplicates and %d remained unresolved upstream (%s). This leaves %d active isolates in %d curated lineages.",
+            nrow(iso_tbl), sum(iso_tbl$poliovirus_classification == "VDPV"),
+            sum(iso_tbl$poliovirus_classification == "VDPV-n"), sum(iso_tbl$is_technical_replicate),
+            nrow(unres), paste(unres$earliest_accession, collapse = ", "),
+            sum(canon$n_isolates_active), nrow(canon)),
+    "",
+    sprintf("The VP1 recombinant screen excluded %d lineages (%d isolates), including %d of %d PV3 lineages and %d PV2 lineage. The remaining %d lineages (%d isolates) received scores.",
             nrow(recomb), sum(recomb$n_isolates_active),
             sum(recomb$virus_type == "PV3"), sum(canon$virus_type == "PV3"),
-            100 * sum(recomb$virus_type == "PV3") / pmax(sum(canon$virus_type == "PV3"), 1L)),
-    sprintf("- **Clock-evolved, non-recombinant lineages scored:** **`%d` canonical lineages (`%d` active isolates)**.",
-            nrow(scored), sum(scored$n_isolates_active)),
+            sum(recomb$virus_type == "PV2"), nrow(scored), sum(scored$n_isolates_active)),
     "",
-    "## 2. Lineage Attribution Summary by Serotype & Surveillance Stream",
+    "## 2. Median score by serotype and surveillance stream",
     "",
     df_to_md(t_tier),
     "",
-    "### Non-recombinant lineages (`n = 189`) by surveillance stream",
+    lineage_evidence_note(scored),
+    "",
+    sprintf("The %d lineages below 2:1 had a median of %.1f synonymous changes. A score near even odds can also occur at greater divergence.",
+            sum(!scored$is_clear_call), median(scored$d_s_median[!scored$is_clear_call])),
+    "",
+    "### Scored lineages by inferred surveillance stream",
     "",
     df_to_md(t_stream),
     "",
-    "Key headline takeaways:",
-    sprintf("- **Honest abstention on young detections:** `%d / %d` (**%.1f%%**) of non-recombinant unclassified lineages sit in `Uncertain / Too early (<2:1)` (median `d_s = %.1f` synonymous codons, ~%.1f yr) — avoiding false certainty on newly emerged VDPVs where single-VP1 signal is fundamentally limited.",
-            sum(scored$attribution_tier == "Uncertain / Too early (<2:1)"), nrow(scored),
-            100 * mean(scored$attribution_tier == "Uncertain / Too early (<2:1)"),
-            median(scored$d_s_median[scored$attribution_tier == "Uncertain / Too early (<2:1)"]),
-            median(scored$d_s_median[scored$attribution_tier == "Uncertain / Too early (<2:1)"]) / 8.0),
-    sprintf("- **Two `VDPV-n` singletons (`PV2-ETH-2023-1`, `PV2-NGA-2022-2`):** both are early detections (`d_s = 2–3`) and are cleanly flagged `Uncertain / Too early (<2:1)` (`p_balanced = 55–57%%`)."),
-    sprintf("- **All 6 classic European/Israeli long-term chronic sewage shedders** (`PV2-EST-2008-1`, `PV2-SVK-2003-1`, `PV3-FIN-2009-1`, `PV2-ISR-1998-1`, `PV2-FIN-2008-1`, `PV3-EST-2002-1`) score cleanly as **Strong iVDPV-like (≥10:1)** (`p_balanced = 0.0%%–8.9%%`)."),
+    "## 3. QC exclusions",
     "",
-    "## 3. Critical Operational Finding: The Intertypic VP1 Capsid Recombinant Trap",
-    "",
-    sprintf("Our parameter-free Kadane MSA intertypic recombination screen flags **`%d` of `213` canonical unclassified VDPV lineages (`%d` isolates)** with **100%% concordance against upstream literature curation and 0%% false positives across all 1,967 training isolates and all Sabin-like sequences**.",
-            nrow(recomb), sum(recomb$n_isolates_active)),
-    "",
-    sprintf("Without this QC screen, **`%d / %d` of these recombinant lineages would have falsely scored as ≥2:1 `cVDPV`-like** (up to `%.1f%%`!), even though **`%d / %d` have `< 10` true non-recombinant mutations** (evolutionarily Sabin-like, e.g., healthy Norwegian tOPV vaccinee `PV3-NOR-2001-1` with only `6` residual nt mutations). This happens because an `S3/S2` 3'-VP1 crossover instantaneously imports `6–48` Sabin-2 nucleotides — including all four `N-Ag3a` amino-acid substitutions (`R286K/N287D/N288G/D290T`) — spoofing a multi-year `cVDPV3` with early antigenic-loop adaptation.",
-            n_unscreened_false_c, nrow(recomb), 100 * max(recomb$unscreened_median_p_balanced),
-            n_recomb_sabin_resid, nrow(recomb)),
+    sprintf("With screening disabled, %d of %d excluded lineages would have reached 2:1 in the cVDPV direction. The scores below describe that counterfactual. The true classes are unknown, so this comparison cannot estimate a false-positive rate.",
+            sum(recomb$unscreened_median_p_balanced >= 2/3), nrow(recomb)),
     "",
     df_to_md(t_recomb),
     "",
-    "## 4. High-Confidence & Moderate `iVDPV`-like Unclassified Lineages",
+    "## 4. Lineages with iVDPV-like median scores",
+    "",
+    "Sections 4 and 5 report median scores, log likelihood ratios (LLRs) and divergence counts over active isolates. Years come from available collection dates and may differ from historical labels. Core and N-Ag medians need not sum to the median total LLR. The GPEI scenario applies 2016–2024 serotype priors to each isolate before taking the median. Age estimates assume eight synonymous changes per year.",
     "",
     df_to_md(t_ivdpv),
     "",
-    "## 5. High-Confidence & Moderate `cVDPV`-like Unclassified Lineages",
+    "## 5. Lineages with cVDPV-like median scores",
     "",
-    "*Notable independent real-world validations:*",
-    sprintf("- **`PV3-RUS-2014-1` (`MT645947–51`, Russia 2014 orphanage cluster, `n = 5`)**: a documented localized transmission cluster (index case + 3 community contacts) that carries **zero capsid recombination** and scores **%.1f%% `cVDPV`-like** specifically via genuine point mutations in `N-Ag3a` (`N288D; D290N`) + `M105T` — independently validating our PV3 `N-Ag3a` discovery on unseen unclassified data!",
-            100 * scored$median_p_balanced[scored$lineage_group_id == "PV3-RUS-2014-1"][[1L]]),
-    sprintf("- **`PV3-CHN-2018-2` (`OQ417779`, Guangdong 2018 sewage singleton)**: non-recombinant `VDPV3` carrying `I88V` (`N-Ag1`), `N220D` (`N-Ag2`), and `D290A` (`N-Ag3a`) — scores **%.1f%% `cVDPV`-like** on balanced sequence evidence (and drops to **%.1f%%** under the PV3 GPEI prior of 12%%).",
-            100 * scored$median_p_balanced[scored$lineage_group_id == "PV3-CHN-2018-2"][[1L]],
-            100 * scored$median_p_posterior_gpei_2016_2024[scored$lineage_group_id == "PV3-CHN-2018-2"][[1L]]),
-    "- **`PV2-PER-1983-1` (Peru 1983, `d_s = 46`, ~6 yr)**: scores **96.7% `cVDPV`-like** (`Core = 4, N-Ag = 0`), consistent with long-term cryptic circulating `cVDPV2` before formal GPEI classification.",
-    "- **`PV2-ISR-2006-1` (Israel prolonged sewage Group 2, `n = 4`, `d_s = 50–58`)**: early Feb-2006 isolates (`d_s = 50–54`, `Core = 5, N-Ag = 1`) score **81–86% `cVDPV`-like**, contrasting sharply with Israel Group 1 (`PV2-ISR-1998-1`, `Core = 14`, **0.1%** = classic chronic shedder) — yet its follow-up Dec-2006 isolate (`HQ703554`, `d_s = 58`, `Core = 6, N-Ag = 2`) shifts down to **38.6%**, demonstrating how even a single longitudinal follow-up sample resolves borderline prolonged sewage lineages!",
+    "The Russian orphanage cluster (`PV3-RUS-2014-1`) has independent epidemiological context (Korotkova et al. 2020). Agreement in that case cannot establish a mechanism or validate performance across PV3. For Peru 1983 (`PV2-PER-1983-1`), a high score alone cannot establish sustained transmission.",
     "",
     df_to_md(t_cvdpv),
     "",
-    "## 6. Longitudinal Multi-Isolate Consistency (`n ≥ 2` Active Isolates)",
+    "## 6. Scored lineages with multiple active isolates",
+    "",
+    "First and last follow collection date, with missing dates sorted last. Ties use synonymous divergence and then accession. For undated groups such as Slovakia, this order has no chronological interpretation. The divergence range reports the minimum and maximum, irrespective of date. Differences among isolates do not resolve the source of a lineage.",
     "",
     df_to_md(t_long),
     ""

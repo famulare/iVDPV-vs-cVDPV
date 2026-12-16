@@ -1,9 +1,6 @@
 #!/usr/bin/env Rscript
-# Publication-grade, plain-language main figures (Fig 1-4) and main tables
-# (Tables 1-3) for polio epidemiologists, surveillance officers, and virologists.
-#
-# Designed to convey the biological mechanism, out-of-sample performance, and
-# field surveillance utility cleanly without requiring statistical model literacy.
+# Main manuscript figures (1–5) and tables (1–4) for polio epidemiologists,
+# surveillance officers and virologists.
 # Reads strictly from promoted v2.1 artifacts in analyses/genbank-classifier/.
 
 suppressPackageStartupMessages({
@@ -32,6 +29,7 @@ tr <- art$training_scores |> filter(!is_technical_replicate)
 n_tr_iso <- nrow(tr)
 n_tr_dedup <- sum(art$training_scores$is_technical_replicate, na.rm = TRUE)
 n_tr_lin <- n_distinct(tr$lineage_group_id)
+n_tr_pairs <- n_distinct(tr$lineage_group_id, tr$classifier_class)
 n_pv3_c_lin <- n_distinct(tr$lineage_group_id[tr$virus_type == "PV3" & tr$y == 1L])
 n_pv3_i_lin <- n_distinct(tr$lineage_group_id[tr$virus_type == "PV3" & tr$y == 0L])
 msa_map <- art$msa_codon_map
@@ -39,9 +37,12 @@ gk_cat <- art$gatekeeper_catalog |> filter(tier == "primary")
 primary_fit <- art$primary_model
 p <- primary_fit$params
 
-# Load lineage-level unclassified VDPV classification outputs (or compute on the fly)
-vdpv_lin_path <- file.path("analyses", "vdpv-classification", "vdpv_lineage_classifications.csv")
-if (file.exists(vdpv_lin_path)) {
+# Use the same active records for the lineage report and the paper.
+vdpv_dir <- file.path("analyses", "vdpv-classification")
+vdpv_iso_path <- file.path(vdpv_dir, "vdpv_isolate_classifications.csv")
+vdpv_lin_path <- file.path(vdpv_dir, "vdpv_lineage_classifications.csv")
+if (file.exists(vdpv_iso_path) && file.exists(vdpv_lin_path)) {
+  vdpv_iso <- readr::read_csv(vdpv_iso_path, show_col_types = FALSE)
   vdpv_lin <- readr::read_csv(vdpv_lin_path, show_col_types = FALSE) |>
     mutate(
       virus_type = factor(virus_type, levels = c("PV1", "PV2", "PV3")),
@@ -52,6 +53,11 @@ if (file.exists(vdpv_lin_path)) {
   vdpv_iso <- classify_unclassified_vdpv_isolates(meta, primary_fit, art$prior_scenarios)
   vdpv_lin <- summarize_unclassified_vdpv_lineages(vdpv_iso, lin_cat)
 }
+
+canon_vdpv <- vdpv_lin |> filter(!is_unresolved_anomaly)
+active_vdpv <- vdpv_iso |> filter(!is_unresolved_anomaly, !is_technical_replicate)
+scored_vdpv <- canon_vdpv |> filter(!is_vp1_capsid_recombinant)
+sl_ext <- meta |> filter(poliovirus_classification == "Sabin-like", !is.na(p_balanced))
 
 # Shared publication visual theme & colorblind-friendly palette
 COL_C <- "#C2185B"       # Deep magenta-rose: cVDPV / outbreak circulation
@@ -276,7 +282,7 @@ p1_b <- ggplot() +
     x = "Synonymous VP1 codon changes (molecular clock)",
     y = "Amino-acid changes from Sabin",
     title = "B. Outbreaks purge Core amino-acid changes across all three serotypes; PV3 outbreaks mutate N-Ag loops early",
-    subtitle = sprintf("Outlined circles = median per independent outbreak/patient (n = %d lineages); faint dots = individual isolates; curves & bands = typical expectation (80%% range)", n_tr_lin)
+    subtitle = sprintf("Circles show %d lineage–class medians across %d lineages. Faint dots show isolates. Curves and bands show model means and 80%% predictive intervals.", n_tr_pairs, n_tr_lin)
   ) +
   theme_paper(base_size = 10.5) +
   theme(legend.position = "bottom")
@@ -385,132 +391,102 @@ fig2 <- ggplot(sites_df, aes(x = msa_codon, y = log2_fc)) +
 ggsave(file.path(out_dir, "Fig2_vp1_site_hotspots.png"), fig2, width = 11.8, height = 7.4, dpi = 300)
 
 # ==============================================================================
-# FIGURE 3: Plain-Language Held-Out Accuracy by Virus Age + Real-World Checks
+# FIGURE 3: Held-out support and descriptive score distributions
 # ==============================================================================
 
-# Panel A: Stacked horizontal bars — Called & Correct / Too Early (Ambiguous) / Called & Incorrect
-stage_levels <- c(
-  "Very early\n(0–5 syn; <9 mo)",
-  "Early\n(6–10 syn; 9–16 mo)",
-  "Intermediate\n(11–20 syn; 1.5–2.5 yr)",
-  "Established\n(21–40 syn; 2.5–5 yr)",
-  "Long-term\n(>40 syn; >5 yr)"
-)
-
+# Panel A and Table 2 use the same held-out flags, including the PV3 qualifier.
+bin_labels <- c("0–5", ">5 to 10", ">10 to 20", ">20 to 40", ">40")
+call_cols <- c("Supported, correct" = COL_OK, "Supported, incorrect" = COL_ERR,
+               "≥2:1, indeterminate" = COL_NAG, "<2:1" = COL_UNC, "QC failure" = COL_GK)
 tr_stage <- tr |>
   mutate(
-    stage = factor(case_when(
-      d_s <= 5 ~ stage_levels[[1L]],
-      d_s <= 10 ~ stage_levels[[2L]],
-      d_s <= 20 ~ stage_levels[[3L]],
-      d_s <= 40 ~ stage_levels[[4L]],
-      TRUE ~ stage_levels[[5L]]
-    ), levels = rev(stage_levels)),
+    qc = startsWith(loco_support_flag, "qc_fail"),
+    directional = abs(loco_llr) >= log(2),
+    supported = grepl("^(moderate|strong)_", loco_support_flag),
+    correct = (loco_llr > 0) == (y == 1L),
     outcome = case_when(
-      loco_p_balanced > 1/3 & loco_p_balanced < 2/3 ~ "Uncertain (too early / <2:1 odds)",
-      (loco_p_balanced >= 2/3 & y == 1L) | (loco_p_balanced <= 1/3 & y == 0L) ~ "Clear call (≥2:1 odds) & Correct",
-      TRUE ~ "Clear call (≥2:1 odds) & Incorrect"
-    )
+      qc ~ "QC failure",
+      !directional ~ "<2:1",
+      !supported ~ "≥2:1, indeterminate",
+      correct ~ "Supported, correct",
+      TRUE ~ "Supported, incorrect"
+    ),
+    outcome = factor(outcome, levels = names(call_cols))
   )
+
+summarise_calls <- function(df) {
+  df |> summarise(
+    isolates = n(), lineages = n_distinct(lineage_group_id),
+    n_qc = sum(qc), below = sum(!qc & !directional),
+    n_dir = sum(directional), dir_lin = n_distinct(lineage_group_id[directional]),
+    indet = sum(!qc & directional & !supported),
+    calls = sum(supported), call_lin = n_distinct(lineage_group_id[supported]),
+    right = sum(supported & correct), .groups = "drop"
+  )
+}
+
+by_bin <- tr_stage |> group_by(ds_bin) |> summarise_calls() |>
+  mutate(stage = factor(bin_labels, levels = rev(bin_labels)))
+by_type <- tr_stage |> group_by(scope = as.character(virus_type)) |> summarise_calls() |>
+  bind_rows(summarise_calls(tr_stage) |> mutate(scope = "All"))
 
 bar_stage <- tr_stage |>
-  group_by(stage, outcome) |>
-  summarise(n = n(), .groups = "drop") |>
-  group_by(stage) |>
-  mutate(pct = 100 * n / sum(n), n_tot = sum(n)) |>
-  ungroup() |>
-  mutate(outcome = factor(outcome, levels = c(
-    "Clear call (≥2:1 odds) & Incorrect",
-    "Uncertain (too early / <2:1 odds)",
-    "Clear call (≥2:1 odds) & Correct"
-  )))
+  count(ds_bin, outcome) |>
+  left_join(by_bin, by = "ds_bin") |>
+  mutate(pct = 100 * n / isolates)
 
-stage_notes <- tr_stage |>
-  group_by(stage) |>
-  summarise(
-    n_tot = n(),
-    n_ep = n_distinct(lineage_group_id),
-    n_called = sum(outcome != "Uncertain (too early / <2:1 odds)"),
-    n_right = sum(outcome == "Clear call (≥2:1 odds) & Correct"),
-    pct_called = 100 * n_called / n_tot,
-    acc_called = 100 * n_right / pmax(n_called, 1L),
-    lbl = sprintf("%d%% called → %d%% right\n(n = %d; %d lineages)",
-                  round(pct_called), round(acc_called), n_tot, n_ep),
-    .groups = "drop"
-  )
+stage_notes <- by_bin |>
+  mutate(lbl = sprintf("%d/%d supported (%d %s)\n%d/%d correct",
+                       calls, isolates, call_lin, if_else(call_lin == 1, "lineage", "lineages"),
+                       right, calls))
 
 p3_a <- ggplot(bar_stage, aes(x = pct, y = stage, fill = outcome)) +
-  geom_col(width = 0.64, color = "#FFFFFF", linewidth = 0.4) +
+  geom_col(width = 0.66, position = position_stack(reverse = TRUE)) +
   geom_text(
-    data = stage_notes,
-    aes(x = 102, y = stage, label = lbl),
-    inherit.aes = FALSE, hjust = 0, size = 2.95, color = "#1F2933", lineheight = 0.95
+    data = stage_notes, aes(x = 102, y = stage, label = lbl),
+    inherit.aes = FALSE, hjust = 0, size = 3.1, color = "#1F2933", lineheight = 0.96
   ) +
-  scale_fill_manual(
-    values = c(
-      "Clear call (≥2:1 odds) & Correct" = COL_OK,
-      "Uncertain (too early / <2:1 odds)" = COL_UNC,
-      "Clear call (≥2:1 odds) & Incorrect" = COL_ERR
-    ),
-    breaks = c(
-      "Clear call (≥2:1 odds) & Correct",
-      "Uncertain (too early / <2:1 odds)",
-      "Clear call (≥2:1 odds) & Incorrect"
-    ),
-    name = NULL
-  ) +
+  scale_fill_manual(values = call_cols, name = NULL) +
   scale_x_continuous(breaks = seq(0, 100, by = 25), labels = function(x) paste0(x, "%"),
-                     limits = c(0, 148), expand = c(0.01, 0)) +
+                     limits = c(0, 151), expand = c(0.01, 0)) +
   labs(
-    x = "Share of held-out VDPV isolates (strictly unseen outbreaks & patients)",
-    y = NULL,
-    title = "A. How often a single VP1 sequence makes a clear call — and how often it is right",
-    subtitle = sprintf("Out-of-lineage validation across %d outbreaks & patients: young detections are honestly flagged 'Uncertain';\nwhen a clear call (≥2:1 odds) is made, accuracy is 93–100%% at <2.5 yr and 99%% at >5 yr", n_tr_lin)
+    x = "Share of held-out isolates in each divergence bin", y = "Synonymous changes",
+    title = "A. How often did the model support a call for an isolate from a held-out lineage?",
+    subtitle = sprintf("Each of %d lineages was held out in turn. A supported call requires at least 2:1 odds, at least 5 synonymous changes,\na 95%% interval excluding even odds and a QC pass. Type 3 calls retain the limited-support warning.", n_tr_lin)
   ) +
   theme_paper(base_size = 10.5) +
-  theme(
-    legend.position = "bottom",
-    panel.grid.major.y = element_blank()
-  )
+  theme(legend.position = "bottom", panel.grid.major.y = element_blank())
 
-# Panel B: Real-world reality checks across held-out & external groups
-# Use held-out LOCO scores for known cVDPV / iVDPV and full-model scores for external groups
-sl_ext <- meta |> filter(as.character(poliovirus_classification) == "Sabin-like", !is.na(p_balanced))
-env_ext <- meta |> filter(as.character(poliovirus_classification) == "VDPV", d_s >= 40, !is.na(p_balanced))
-n_sl_ext <- nrow(sl_ext)
-n_env_ext <- nrow(env_ext)
-n_env_lin <- n_distinct(env_ext$vdpv_lineage_group[nzchar(replace_na(env_ext$vdpv_lineage_group, ""))])
-pct_env_i <- round(100 * mean(env_ext$p_balanced < 0.5))
-
-sl_lbl <- sprintf("Sabin-like (<VDPV cutoff)\n(external check, n = %s)", format(n_sl_ext, big.mark = ","))
-env_lbl <- sprintf("Unlinked >5 yr VDPVs\n(external, n = %d; %d lineages)", n_env_ext, n_env_lin)
+# Panel B: keep each labeled isolate in one row and show both units for unclassified VDPVs.
+env_ext <- active_vdpv |>
+  semi_join(scored_vdpv, by = "lineage_group_id") |>
+  filter(d_s > 40)
+env_lin <- env_ext |>
+  group_by(lineage_group_id) |>
+  summarise(p_balanced = median(p_balanced), n_iso = n(), .groups = "drop")
+n_svk <- sum(env_ext$lineage_group_id == "PV2-SVK-2003-1")
 
 ext_groups <- bind_rows(
-  tr |> filter(y == 1L, poliovirus_classification != "cVDPV-n") |>
-    transmute(group = "Known cVDPV outbreaks\n(held-out, all types)", score = 100 * loco_p_balanced, cat = "cVDPV"),
-  tr |> filter(poliovirus_classification == "cVDPV-n") |>
-    transmute(group = "nOPV2-derived cVDPV-n\n(held-out, ~1 yr old)", score = 100 * loco_p_balanced, cat = "cVDPV-n"),
-  sl_ext |>
-    transmute(group = sl_lbl, score = 100 * p_balanced, cat = "Sabin-like"),
-  tr |> filter(lineage_group_id == "PV1-USA-2005-1") |>
-    transmute(group = "USA 2005 Amish spillover\n(iVDPV → brief spread)", score = 100 * loco_p_balanced, cat = "Spillover"),
-  tr |> filter(y == 0L, lineage_group_id != "PV1-USA-2005-1") |>
-    transmute(group = "Known iVDPV patients\n(held-out, all types)", score = 100 * loco_p_balanced, cat = "iVDPV"),
-  env_ext |>
-    transmute(group = env_lbl, score = 100 * p_balanced, cat = "Env iVDPV")
+  tr |> mutate(
+    group = case_when(
+      lineage_group_id == "PV1-USA-2005-1" ~ "USA 2005 Amish spillover",
+      poliovirus_classification == "cVDPV-n" ~ "cVDPV-n",
+      y == 1L ~ "Other cVDPV",
+      TRUE ~ "Other iVDPV"
+    ),
+    score = 100 * loco_p_balanced
+  ) |> select(group, score),
+  sl_ext |> transmute(group = "Sabin-like", score = 100 * p_balanced),
+  env_ext |> transmute(group = "Unclassified, >40", score = 100 * p_balanced),
+  env_lin |> transmute(group = "Same subset, lineage medians", score = 100 * p_balanced)
 )
+cat_cols <- c("Other cVDPV" = COL_C, "cVDPV-n" = "#E91E63",
+              "USA 2005 Amish spillover" = "#7E57C2", "Other iVDPV" = COL_I,
+              "Sabin-like" = "#2E7D32", "Unclassified, >40" = COL_CORE,
+              "Same subset, lineage medians" = COL_CORE)
+ext_groups <- ext_groups |> mutate(group = factor(group, levels = rev(names(cat_cols))))
 
-grp_order <- rev(c(
-  "Known cVDPV outbreaks\n(held-out, all types)",
-  "nOPV2-derived cVDPV-n\n(held-out, ~1 yr old)",
-  sl_lbl,
-  "USA 2005 Amish spillover\n(iVDPV → brief spread)",
-  "Known iVDPV patients\n(held-out, all types)",
-  env_lbl
-))
-ext_groups <- ext_groups |> mutate(group = factor(group, levels = grp_order))
-
-# Downsample Sabin-like dots for crisp visual readability while computing exact medians on all 3,391
+# Only the dot layer is subsampled.
 set.seed(42)
 ext_dots <- ext_groups |>
   group_by(group) |>
@@ -518,29 +494,20 @@ ext_dots <- ext_groups |>
   ungroup()
 
 ext_meds <- ext_groups |>
-  group_by(group, cat) |>
+  group_by(group) |>
   summarise(
     med = median(score, na.rm = TRUE),
     q25 = quantile(score, 0.25, na.rm = TRUE),
     q75 = quantile(score, 0.75, na.rm = TRUE),
-    lbl = sprintf("Median: %d%%", round(med)),
+    lbl = sprintf("%s   (n = %s)", if_else(med < 0.5, "<1%", sprintf("%.0f%%", med)), format(n(), big.mark = ",")),
     .groups = "drop"
   )
 
-cat_cols <- c(
-  "cVDPV" = COL_C,
-  "cVDPV-n" = "#E91E63",
-  "Sabin-like" = "#2E7D32",
-  "Spillover" = "#7E57C2",
-  "iVDPV" = COL_I,
-  "Env iVDPV" = "#01579B"
-)
-
 p3_b <- ggplot() +
-  annotate("rect", xmin = 33.3, xmax = 66.7, ymin = -Inf, ymax = Inf, fill = "#F1F5F9", alpha = 0.85) +
+  annotate("rect", xmin = 100/3, xmax = 200/3, ymin = -Inf, ymax = Inf, fill = "#F1F5F9", alpha = 0.85) +
   geom_vline(xintercept = 50, linetype = "dashed", color = "#64748B", linewidth = 0.5) +
   geom_jitter(
-    data = ext_dots, aes(x = score, y = group, color = cat),
+    data = ext_dots, aes(x = score, y = group, color = group),
     height = 0.18, width = 0, alpha = 0.26, size = 1.1
   ) +
   geom_errorbar(
@@ -548,32 +515,32 @@ p3_b <- ggplot() +
     orientation = "y", width = 0.22, color = "#111827", linewidth = 0.85
   ) +
   geom_point(
-    data = ext_meds, aes(x = med, y = group, fill = cat),
+    data = ext_meds, aes(x = med, y = group, fill = group),
     shape = 21, size = 3.2, color = "#111827", stroke = 0.8
   ) +
   geom_text(
     data = ext_meds, aes(x = 103, y = group, label = lbl),
     hjust = 0, size = 2.95, fontface = "bold", color = "#1F2933"
   ) +
-  annotate("text", x = 16, y = 6.52, label = "← Likely iVDPV", size = 2.9, fontface = "bold", color = COL_I) +
-  annotate("text", x = 50, y = 6.52, label = "Uncertain zone", size = 2.8, color = "#64748B") +
-  annotate("text", x = 84, y = 6.52, label = "Likely cVDPV →", size = 2.9, fontface = "bold", color = COL_C) +
+  annotate("text", x = 16, y = 7.58, label = "← iVDPV-like", size = 3, fontface = "bold", color = COL_I) +
+  annotate("label", x = 50, y = 7.58, label = "Odds below 2:1", size = 3, color = "#64748B", fill = "#F1F5F9", linewidth = 0) +
+  annotate("text", x = 84, y = 7.58, label = "cVDPV-like →", size = 3, fontface = "bold", color = COL_C) +
+  annotate("text", x = 103, y = 7.58, label = "Median (n)", size = 3, hjust = 0, color = "#64748B") +
   scale_color_manual(values = cat_cols, guide = "none") +
   scale_fill_manual(values = cat_cols, guide = "none") +
   scale_x_continuous(breaks = seq(0, 100, by = 25), labels = function(x) paste0(x, "%"),
-                     limits = c(-2, 122), expand = c(0.01, 0)) +
-  coord_cartesian(ylim = c(0.5, 6.75)) +
+                     limits = c(-2, 126), expand = c(0.01, 0)) +
+  coord_cartesian(ylim = c(0.5, 7.72)) +
   labs(
-    x = "Sequence-only evidence score (0% = strongly iVDPV-like, 50% = neutral, 100% = strongly cVDPV-like)",
-    y = NULL,
-    title = "B. Real-world checks across held-out VDPVs, Sabin-like viruses, and unlinked sewage detections",
-    subtitle = sprintf("Sabin-like sequences sit neutrally near 50%% (continuous below GPEI cutoff); %d%% of unlinked >5-year VDPVs score iVDPV-like", pct_env_i)
+    x = "Balanced cVDPV score (50% = even odds)", y = NULL,
+    title = "B. Score distributions in held-out lineages and external samples",
+    subtitle = sprintf("The first four rows use held-out scores. The last three use the full fit. Bars show the middle 50%% of each group, with up to 250 dots per row.\nAmong unclassified isolates with >40 synonymous changes, %d of %d came from one Slovakian lineage. The last row gives each lineage equal weight.", n_svk, nrow(env_ext))
   ) +
   theme_paper(base_size = 10.5) +
   theme(panel.grid.major.y = element_blank())
 
 fig3 <- p3_a / p3_b + plot_layout(heights = c(1.0, 1.18))
-ggsave(file.path(out_dir, "Fig3_heldout_accuracy_and_external_checks.png"), fig3, width = 11.8, height = 8.8, dpi = 300)
+ggsave(file.path(out_dir, "Fig3_heldout_accuracy_and_external_checks.png"), fig3, width = 11.8, height = 9.7, dpi = 300)
 
 # ==============================================================================
 # FIGURE 4: Field Surveillance Triage Guide (3-Zone Map + Prior Lookup Curve)
@@ -767,163 +734,83 @@ fig4 <- p4_a / p4_b + plot_layout(heights = c(1.25, 1.0))
 ggsave(file.path(out_dir, "Fig4_surveillance_triage_guide.png"), fig4, width = 12.2, height = 8.6, dpi = 300)
 
 # ==============================================================================
-# TABLES 1–3: Clean Plain-Language Main Tables (CSV + Formatted Markdown)
+# TABLES 1–4: Main tables (CSV + formatted Markdown)
 # ==============================================================================
 
-# --- Table 1: Curated Dataset & Plain-Language VP1 Divergence Summary ---------
+# Table 1 uses the same isolate-level medians for all populations.
+median_iqr <- function(x) {
+  sprintf("%.0f (%.0f–%.0f)", median(x), quantile(x, 0.25), quantile(x, 0.75))
+}
+
+dataset_row <- function(df, role) {
+  df |> summarise(
+    `Role in Study` = role,
+    `Isolates (n)` = n(), `Distinct Lineages` = as.character(n_distinct(lineage_group_id)),
+    Countries = n_distinct(country[!is.na(country) & nzchar(country)]),
+    `Synonymous Changes, Median (IQR)` = median_iqr(d_s),
+    `Approx. Age` = sprintf("~%.1f yr", median(d_s) / SYN_PER_YEAR),
+    `Gatekeeper AA (Med)` = sprintf("%.0f", median(gk_nonsynonymous_codons)),
+    `Core AA, Median (IQR)` = median_iqr(core_nonsynonymous_codons),
+    `N-Ag Loop AA, Median (IQR)` = median_iqr(nag_nonsynonymous_codons),
+    .groups = "drop"
+  )
+}
+
 t1_train <- tr |>
   group_by(virus_type, classifier_class) |>
-  summarise(
-    group = sprintf("%s — %s", vt_labels[dplyr::first(as.character(virus_type))],
-                    if_else(dplyr::first(classifier_class) == "cVDPV", "Outbreak (cVDPV)", "Chronic shedder (iVDPV)")),
-    role = "Training & out-of-lineage CV",
-    isolates = n(),
-    episodes = as.character(n_distinct(lineage_group_id)),
-    countries = n_distinct(country[nzchar(country)]),
-    syn_med_iqr = sprintf("%.0f (%.0f–%.0f)", median(d_s), quantile(d_s, 0.25), quantile(d_s, 0.75)),
-    approx_yrs = sprintf("~%.1f yr", median(d_s) / SYN_PER_YEAR),
-    gk_med = sprintf("%.0f", median(gk_nonsynonymous_codons)),
-    core_med_iqr = sprintf("%.0f (%.0f–%.0f)", median(core_nonsynonymous_codons),
-                           quantile(core_nonsynonymous_codons, 0.25), quantile(core_nonsynonymous_codons, 0.75)),
-    nag_med_iqr = sprintf("%.0f (%.0f–%.0f)", median(nag_nonsynonymous_codons),
-                          quantile(nag_nonsynonymous_codons, 0.25), quantile(nag_nonsynonymous_codons, 0.75)),
-    .groups = "drop"
-  ) |>
+  dataset_row("Training and held-out validation") |>
+  mutate(`Virus Group` = paste(vt_labels[as.character(virus_type)], classifier_class)) |>
   select(-virus_type, -classifier_class)
 
-t1_ext <- bind_rows(
-  meta |> filter(as.character(poliovirus_classification) == "Sabin-like", !is.na(d_s)) |>
-    summarise(
-      group = "Sabin-like (all 3 types, <VDPV cutoff)",
-      role = "External early-divergence check",
-      isolates = n(),
-      episodes = "—",
-      countries = n_distinct(country[nzchar(country)]),
-      syn_med_iqr = sprintf("%.0f (%.0f–%.0f)", median(d_s), quantile(d_s, 0.25), quantile(d_s, 0.75)),
-      approx_yrs = "<0.3 yr",
-      gk_med = sprintf("%.0f", median(gk_nonsynonymous_codons)),
-      core_med_iqr = sprintf("%.0f (%.0f–%.0f)", median(core_nonsynonymous_codons),
-                             quantile(core_nonsynonymous_codons, 0.25), quantile(core_nonsynonymous_codons, 0.75)),
-      nag_med_iqr = sprintf("%.0f (%.0f–%.0f)", median(nag_nonsynonymous_codons),
-                            quantile(nag_nonsynonymous_codons, 0.25), quantile(nag_nonsynonymous_codons, 0.75))
-    ),
-  meta |> filter(as.character(poliovirus_classification) == "VDPV", d_s >= 40, !is.na(p_balanced)) |>
-    summarise(
-      group = "Unlinked long-term VDPVs (PV2/PV3, >40 syn, non-recomb)",
-      role = "External chronic-shedder check",
-      isolates = n(),
-      episodes = as.character(n_distinct(vdpv_lineage_group[nzchar(replace_na(vdpv_lineage_group, ""))])),
-      countries = n_distinct(country[nzchar(country)]),
-      syn_med_iqr = sprintf("%.0f (%.0f–%.0f)", median(d_s), quantile(d_s, 0.25), quantile(d_s, 0.75)),
-      approx_yrs = sprintf("~%.1f yr", median(d_s) / SYN_PER_YEAR),
-      gk_med = sprintf("%.0f", median(gk_nonsynonymous_codons)),
-      core_med_iqr = sprintf("%.0f (%.0f–%.0f)", median(core_nonsynonymous_codons),
-                             quantile(core_nonsynonymous_codons, 0.25), quantile(core_nonsynonymous_codons, 0.75)),
-      nag_med_iqr = sprintf("%.0f (%.0f–%.0f)", median(nag_nonsynonymous_codons),
-                            quantile(nag_nonsynonymous_codons, 0.25), quantile(nag_nonsynonymous_codons, 0.75))
-    ),
-  vdpv_lin |> filter(!is_unresolved_anomaly) |>
-    summarise(
-      group = "All curated unclassified VDPV / VDPV-n (incl. 24 capsid recombs)",
-      role = "Unclassified lineage attribution",
-      isolates = sum(n_isolates_active),
-      episodes = as.character(n()),
-      countries = n_distinct(primary_country[nzchar(primary_country)]),
-      syn_med_iqr = sprintf("%.0f (%.0f–%.0f)", median(d_s_median), quantile(d_s_median, 0.25), quantile(d_s_median, 0.75)),
-      approx_yrs = sprintf("~%.1f yr", median(d_s_median) / SYN_PER_YEAR),
-      gk_med = sprintf("%.0f", median(d_n_gk_median)),
-      core_med_iqr = sprintf("%.0f (%.0f–%.0f)", median(d_n_core_median),
-                             quantile(d_n_core_median, 0.25), quantile(d_n_core_median, 0.75)),
-      nag_med_iqr = sprintf("%.0f (%.0f–%.0f)", median(d_n_nag_median),
-                            quantile(d_n_nag_median, 0.25), quantile(d_n_nag_median, 0.75))
-    )
-)
+unclassified <- meta |>
+  semi_join(active_vdpv, by = "accession") |>
+  mutate(lineage_group_id = vdpv_lineage_group)
 
-table1 <- bind_rows(t1_train, t1_ext) |>
-  dplyr::rename(
-    `Virus Group` = group,
-    `Role in Study` = role,
-    `Isolates (n)` = isolates,
-    `Independent Lineages` = episodes,
-    `Countries` = countries,
-    `Synonymous Changes, Median (IQR)` = syn_med_iqr,
-    `Approx. Age` = approx_yrs,
-    `Gatekeeper AA (Med)` = gk_med,
-    `Core AA, Median (IQR)` = core_med_iqr,
-    `N-Ag Loop AA, Median (IQR)` = nag_med_iqr
-  )
+table1 <- bind_rows(
+  t1_train,
+  sl_ext |> mutate(lineage_group_id = NA_character_) |>
+    dataset_row("External score distribution") |>
+    mutate(`Virus Group` = "Sabin-like", `Distinct Lineages` = "—", `Approx. Age` = "—"),
+  unclassified |> dataset_row("All active isolates including QC exclusions") |>
+    mutate(`Virus Group` = "Unclassified VDPV / VDPV-n", `Approx. Age` = "—"),
+  unclassified |> semi_join(env_ext, by = "accession") |>
+    dataset_row("Descriptive comparison after QC") |>
+    mutate(`Virus Group` = "Unclassified subset, >40 synonymous changes")
+) |> relocate(`Virus Group`)
 
 write.csv(table1, file.path(out_dir, "Table1_dataset_and_vp1_divergence.csv"), row.names = FALSE)
 
-# --- Table 2: Plain-Language Held-Out Triage Performance ----------------------
+# Table 2 separates support and conditional accuracy from all-score AUC.
 loco_ov <- art$loco_overall |> filter(model == "two_channel_core_nag")
 loco_ds <- art$loco_ds_binned |> filter(model == "two_channel_core_nag")
-chrono_m4 <- art$chronological_holdout |> filter(model == "two_channel_core_nag")
+chrono <- art$chronological_holdout |> filter(model == "two_channel_core_nag")
 
-t2_stages <- tr_stage |>
-  mutate(ds_bin_key = case_when(
-    d_s <= 5 ~ "0-5", d_s <= 10 ~ "6-10", d_s <= 20 ~ "11-20", d_s <= 40 ~ "21-40", TRUE ~ ">40"
-  )) |>
-  group_by(stage, ds_bin_key) |>
-  summarise(
-    isolates = n(),
-    lineages = n_distinct(lineage_group_id),
-    pct_called = round(100 * mean(outcome != "Uncertain (too early / <2:1 odds)"), 1),
-    acc_called = round(100 * mean(outcome[outcome != "Uncertain (too early / <2:1 odds)"] == "Clear call (≥2:1 odds) & Correct"), 1),
-    pct_uncert = round(100 * mean(outcome == "Uncertain (too early / <2:1 odds)"), 1),
-    .groups = "drop"
-  ) |>
-  left_join(loco_ds |> select(ds_bin, auc_episode), by = c("ds_bin_key" = "ds_bin")) |>
-  mutate(
-    Section = "By evolutionary age",
-    Stratum = gsub("\n", " ", as.character(stage)),
-    AUC_ep = sprintf("%.2f", auc_episode)
-  ) |>
-  arrange(match(ds_bin_key, c("0-5", "6-10", "11-20", "21-40", ">40"))) |>
-  select(Section, Stratum, Isolates = isolates, Lineages = lineages,
-         `Clear Call (>=2:1)` = pct_called, `Accuracy When Called` = acc_called,
-         `Flagged Uncertain` = pct_uncert, `Episode AUC` = AUC_ep)
-
-t2_types <- map_dfr(c("PV1", "PV2", "PV3", "All"), function(sc) {
-  sub <- if (sc == "All") tr_stage else tr_stage |> filter(as.character(virus_type) == sc)
-  ov_row <- loco_ov |> filter(scope == sc)
-  called <- sub$outcome != "Uncertain (too early / <2:1 odds)"
-  tibble(
-    Section = "By serotype",
-    Stratum = if (sc == "All") "All serotypes combined" else if (sc == "PV3") "Type 3 (PV3)*" else vt_labels[[sc]],
-    Isolates = nrow(sub),
-    Lineages = n_distinct(sub$lineage_group_id),
-    `Clear Call (>=2:1)` = round(100 * mean(called), 1),
-    `Accuracy When Called` = round(100 * mean(sub$outcome[called] == "Clear call (≥2:1 odds) & Correct"), 1),
-    `Flagged Uncertain` = round(100 * mean(!called), 1),
-    `Episode AUC` = sprintf("%.2f", ov_row$auc_episode[[1L]])
+fraction_pct <- function(k, n) {
+  case_when(
+    is.na(k) | n == 0L ~ "—",
+    n == 1L ~ sprintf("%d/1", k),
+    TRUE ~ sprintf("%d/%d (%.1f%%)", k, n, 100 * k / n)
   )
-})
+}
 
-# External checks summary row
-env_ood <- meta |> filter(as.character(poliovirus_classification) == "VDPV", d_s >= 40, !is.na(p_balanced))
-env_ood_lin <- n_distinct(env_ood$vdpv_lineage_group[nzchar(replace_na(env_ood$vdpv_lineage_group, ""))])
-t2_ext <- tibble(
-  Section = "External & forward checks",
-  Stratum = c(
-    "Forward time split (new lineages > 2016)",
-    "Unlinked long-term VDPVs (>5 yr, non-recomb)"
-  ),
-  Isolates = c(chrono_m4$n_test_iso[[1L]], nrow(env_ood)),
-  Lineages = c(chrono_m4$n_test_grp_c[[1L]] + chrono_m4$n_test_grp_i[[1L]], env_ood_lin),
-  `Clear Call (>=2:1)` = c(NA_real_, round(100 * mean(env_ood$p_balanced <= 1/3 | env_ood$p_balanced >= 2/3), 1)),
-  `Accuracy When Called` = c(NA_real_, round(100 * mean(env_ood$p_balanced <= 1/3) / mean(env_ood$p_balanced <= 1/3 | env_ood$p_balanced >= 2/3), 1)),
-  `Flagged Uncertain` = c(NA_real_, round(100 * mean(env_ood$p_balanced > 1/3 & env_ood$p_balanced < 2/3), 1)),
-  `Episode AUC` = c(sprintf("%.2f", chrono_m4$auc_episode[[1L]]), sprintf("%d%% iVDPV-like", round(100 * mean(env_ood$p_balanced < 0.5))))
-)
-
-table2 <- bind_rows(t2_stages, t2_types, t2_ext) |>
-  mutate(
-    `Clear Call (>=2:1)` = ifelse(is.na(`Clear Call (>=2:1)`), "—", paste0(`Clear Call (>=2:1)`, "%")),
-    `Accuracy When Called` = ifelse(is.na(`Accuracy When Called`), "—", paste0(`Accuracy When Called`, "%")),
-    `Flagged Uncertain` = ifelse(is.na(`Flagged Uncertain`), "—", paste0(`Flagged Uncertain`, "%")),
-    Lineages = ifelse(is.na(Lineages), "—", as.character(Lineages))
-  )
+table2 <- bind_rows(
+  by_bin |> left_join(loco_ds |> select(ds_bin, auc_episode), by = "ds_bin") |>
+    mutate(Stratum = paste(stage, "syn.")),
+  by_type |> left_join(loco_ov |> select(scope, auc_episode), by = "scope") |>
+    mutate(Stratum = if_else(scope == "All", "All serotypes", scope)),
+  chrono |> transmute(Stratum = sprintf("First observed after %d", cutoff_year),
+                      isolates = n_test_iso, lineages = n_test_grp_c + n_test_grp_i, auc_episode)
+) |>
+  transmute(
+    Stratum, Isolates = isolates, Lineages = lineages,
+    `≥2:1 incl. QC (lineages)` = if_else(is.na(n_dir), "—", sprintf("%d (%d)", n_dir, dir_lin)),
+    `QC failures` = n_qc, `<2:1 after QC` = below, `≥2:1 indeterminate after QC` = indet,
+    `Supported / all` = fraction_pct(calls, isolates),
+    `Lineages with support` = call_lin, `Correct / supported` = fraction_pct(right, calls),
+    `Episode AUC` = sprintf("%.4f", auc_episode)
+  ) |>
+  mutate(across(c(`QC failures`, `<2:1 after QC`, `≥2:1 indeterminate after QC`, `Lineages with support`),
+                ~ replace_na(as.character(.x), "—")))
 
 write.csv(table2, file.path(out_dir, "Table2_heldout_triage_performance.csv"), row.names = FALSE)
 
@@ -966,22 +853,26 @@ plot_vdpv_lineage_classification(
   out_path = file.path(out_dir, "Fig5_unclassified_vdpv_lineages.png")
 )
 
-canon_vdpv <- vdpv_lin |> filter(!is_unresolved_anomaly)
-table4 <- canon_vdpv |>
-  count(virus_type, attribution_tier, name = "n_lin") |>
-  pivot_wider(names_from = virus_type, values_from = n_lin, values_fill = 0L) |>
-  arrange(match(as.character(attribution_tier), VDPV_TIER_LEVELS)) |>
-  mutate(
-    Total = PV1 + PV2 + PV3,
-    Share = sprintf("%.1f%%", 100 * Total / sum(Total))
-  ) |>
-  dplyr::rename(`Attribution Tier (Lineage Median)` = attribution_tier)
+table4 <- lineage_tier_counts(canon_vdpv)
 
 write.csv(table4, file.path(out_dir, "Table4_unclassified_vdpv_attribution.csv"), row.names = FALSE)
 
-# Dynamic 21-40 syn error attribution for footnote accuracy
-err_21_40 <- tr_stage |> filter(d_s > 20, d_s <= 40, outcome == "Clear call (≥2:1 odds) & Incorrect")
-pct_jis_err <- if (nrow(err_21_40) > 0L) round(100 * mean(err_21_40$lineage_group_id == "PV2-NIE-JIS-1")) else 0
+# Accounting before the table-specific subsets and QC filters.
+recomb <- canon_vdpv |> filter(is_vp1_capsid_recombinant)
+flow <- tibble(
+  Dataset = c("Labeled", "Unclassified", "Sabin-like"),
+  Records = c(nrow(art$training_scores), nrow(vdpv_iso), nrow(sl_ext)),
+  `Technical duplicates` = c(n_tr_dedup, sum(vdpv_iso$is_technical_replicate), "—"),
+  `Held unresolved` = c(0, sum(vdpv_iso$is_unresolved_anomaly), "—"),
+  `Active isolates` = c(n_tr_iso, nrow(active_vdpv), nrow(sl_ext)),
+  `Distinct lineages` = c(n_tr_lin, nrow(canon_vdpv), "—"),
+  `QC exclusions (isolates)` = c(sum(tr_stage$qc), sum(recomb$n_isolates_active), "—"),
+  `QC exclusions (lineages)` = c("—", nrow(recomb), "—")
+)
+
+early <- tr_stage |> filter(ds_bin == "0-5", directional)
+errors_mid <- tr_stage |> filter(ds_bin == "21-40", supported, !correct)
+n_env_raw <- sum(art$ood_env_vdpv$n_ood[art$ood_env_vdpv$model == "two_channel_core_nag"])
 
 # --- Write formatted Markdown tables document (paper_tables.md) ---------------
 df_to_md <- function(df) {
@@ -992,37 +883,55 @@ df_to_md <- function(df) {
 }
 
 md_lines <- c(
-  "# Main Paper Tables (Plain-Language Epidemiological & Virological Edition)",
+  "# Main paper tables",
   "",
-  sprintf("All tables summarize the promoted v2.1 two-channel VP1 classifier (`enterovirus-genbank-curated` Release %s; %s active training isolates across %d curated outbreaks/patients, plus %d canonical unclassified VDPV/VDPV-n lineages) without statistical modeling jargon.",
-          art$source_manifest$release_version %||% "5.5.0",
-          format(n_tr_iso, big.mark = ","), n_tr_lin, nrow(canon_vdpv)),
+  sprintf("The v2.1 analysis uses `enterovirus-genbank-curated` Release %s. Counts below precede the subsets in each table. Dashes mark inapplicable counts.", art$source_manifest$release_version),
   "",
-  "## Table 1. Global Curated Poliovirus VP1 Dataset and Observed Amino-Acid Divergence by Capsid Region",
+  df_to_md(flow),
+  "",
+  sprintf("Training retained %d epidemiologically linked isolates below the VDPV threshold. Labeled QC failures remain in held-out denominators and cannot receive supported calls. Unclassified QC exclusions apply to whole lineages. The unresolved record `KX162715` contributes to neither attribution nor validation.", sum(tr$is_epi_subthreshold)),
+  "",
+  sprintf("Figure 3 includes all %s held-out Sabin-like scores. The early trajectory diagnostic restricts this set to %s records with ≤5.5 synonymous changes. The Sabin-like set has no cVDPV or iVDPV labels.", format(nrow(sl_ext), big.mark = ","), format(sum(art$sabin_like_validation$n), big.mark = ",")),
+  "",
+  "## Table 1. Dataset and VP1 divergence",
   "",
   df_to_md(table1),
   "",
-  sprintf("*Notes: Approximate age assumes ~8 synonymous VP1 codon changes per year (~1%% VP1 nucleotide divergence/year; Kew et al. 2005, Jorba et al. 2008). Gatekeepers are literature-anchored Sabin attenuation/suppressor codons (PV1: 88, 90, 99, 106; PV2: 143; PV3: 6, 54). Surface N-Ag loops are aligned across serotypes via `POLIO_unified` (N-Ag1, N-Ag2, N-Ag3a minus gatekeepers; ~28–31 codons); Structural Core is all remaining VP1 codons (~267–270 codons). Training isolates exclude %d confirmed same-isolate/re-sequencing technical replicates (`REP-*`, `TECH-*`, and `ISO-*` twins within ≤2 nt). Unclassified VDPV/VDPV-n totals exclude 14 technical replicates and 1 upstream unresolved deposit-swap anomaly (`KX162715`).*", n_tr_dedup),
+  sprintf("Medians and interquartile ranges (IQR) describe isolates throughout. The last row is a subset of the preceding row. The six labeled rows count %d lineage–class pairs in %d distinct lineages. USA 2005 (`PV1-USA-2005-1`) contributes to both PV1 classes and was held out as one group.", n_tr_pairs, n_tr_lin),
   "",
-  "## Table 2. Out-of-Sample Triage Performance on Unseen Outbreaks and Chronic-Shedder Patients",
+  "Approximate ages assume eight synonymous VP1 codon changes per year (Kew et al. 2005, Jorba et al. 2008). We omit age for the Sabin-like group with zero median divergence and for the group that includes QC exclusions. Countries use isolate metadata. AA counts include in-frame deletions. Gatekeepers are reported separately from the N-Ag loops and the remaining structural Core.",
+  "",
+  "## Table 2. Held-out coverage, accuracy among supported calls and discrimination",
   "",
   df_to_md(table2),
   "",
-  sprintf("*Notes: Evaluated strictly via leave-one-lineage-out cross-validation across all %d curated training lineages (each held-out outbreak or patient is completely unseen during training). A 'Clear Call' requires at least 2:1 sequence odds (≤33%% or ≥67%% balanced score); isolates inside 33–67%% are explicitly flagged 'Uncertain' so field teams are not overconfident on young detections. \\*Type 3 includes only %d independent curated cVDPV3 outbreaks and %d iVDPV3 patients and is explicitly annotated as limited reference support. In the 21–40 synonymous bin, %d%% of incorrect calls stem from a single unusually substituted West African cVDPV2 lineage (`PV2-NIE-JIS-1`), which still remains cVDPV-favored once combined with the Type 2 GPEI baseline prior (86%%).*",
-          n_tr_lin, n_pv3_c_lin, n_pv3_i_lin, pct_jis_err),
+  "The first nine rows use leave-one-lineage-out validation. Synonymous change counts can be fractional after adjustment for coverage. Parentheses in the ≥2:1 column count contributing lineages before QC. The four mutually exclusive isolate outcomes are QC failure, below 2:1, indeterminate despite ≥2:1 and supported.",
   "",
-  "## Table 3. Practical Surveillance Triage Reference: Combining VP1 Sequence Signal with Epidemiological Context",
+  sprintf("Supported calls have a moderate or strong `loco_support_flag`. This requires a QC pass, at least five synonymous changes, sequence odds of at least 2:1 and a 95%% interval excluding even odds. PV3 flags retain `pv3_limited_support` (%d cVDPV and %d iVDPV lineages). Of %d scores at ≥2:1, %d were indeterminate and %d failed QC.", n_pv3_c_lin, n_pv3_i_lin, sum(tr_stage$directional), sum(by_bin$indet), sum(tr_stage$qc & tr_stage$directional)),
+  "",
+  sprintf("At 0–5 changes, PV3 accounted for %d of %d scores reaching 2:1, including %d from one lineage. The support criteria retained %d call. This bin provides too little evidence to estimate accuracy among supported calls reliably. At >20 to 40 changes, %d of %d errors among supported calls came from `PV2-NIE-JIS-1`.", sum(early$virus_type == "PV3"), nrow(early), max(table(early$lineage_group_id)), sum(early$supported), sum(errors_mid$lineage_group_id == "PV2-NIE-JIS-1"), nrow(errors_mid)),
+  "",
+  "Coverage and conditional accuracy count isolates. Episode AUC uses all held-out scores, weighting each isolate by the inverse of its full lineage–class size, including within bins. A lineage can contribute to several bins. The last row reports the separate chronological holdout, which has no tabulated call counts.",
+  "",
+  "## Table 3. Combining sequence evidence with epidemiological context",
   "",
   df_to_md(table3),
   "",
-  "*Notes: Baseline setting priors are derived from published 2016–mid-2024 GPEI cVDPV emergence counts (Bigouette et al. MMWR 2023; Namageyo-Funa et al. MMWR 2024; Peak et al. Vaccines 2024) and the WHO Global iVDPV Registry (Estívariz et al. Pathogens 2024): PV2 98/114 (86%), PV1 12/33 (36%), PV3 4/34 (12%). The sequence score is strictly directional evidence conditional on synonymous divergence and should be integrated with field epidemiology, vaccination coverage, and surveillance context rather than used as a standalone trigger to stand down outbreak response.*",
+  "The baseline scenarios use 2016–mid-2024 GPEI emergence counts (Bigouette et al. 2023, Namageyo-Funa et al. 2024, Peak et al. 2024) and the WHO Global iVDPV Registry (Estívariz et al. 2024). The cVDPV fractions are 98/114 for PV2, 12/33 for PV1 and 4/34 for PV3. Local epidemiology and sampling may differ.",
   "",
-  sprintf("## Table 4. Lineage-Level Classification of Historically Unclassified VDPV / VDPV-n Detections (n = %d Lineages)", nrow(canon_vdpv)),
+  "## Table 4. Descriptive sequence evidence in unclassified lineages",
   "",
   df_to_md(table4),
   "",
-  sprintf("*Notes: Summarizes all %d canonical curated unclassified `VDPV` / `VDPV-n` lineages (`%d` active complete-VP1 isolates after deduplicating 14 technical replicates; excludes 1 upstream unresolved anomaly `KX162715`). Twenty-four lineages (23/38 PV3 = `S3/S2` 3'-VP1 crossovers + 1 PV2 `S2/S3` penta-recombinant `PV2-CHN-1997-1`) are gated out by our sequence-level intertypic capsid recombination QC screen (`qc_fail_vp1_capsid_recombinant`), preventing 17 false `cVDPV` alarms on predominantly Sabin-like recombinants. Among non-recombinant lineages (`n = %d`), all 6 classic European/Israeli long-term chronic sewage shedders score Strong `iVDPV`-like (0–9%%), while the documented Russian orphanage transmission cluster (`PV3-RUS-2014-1`) and Peru 1983 (`PV2-PER-1983-1`) score `cVDPV`-like (79%% and 97%%). Full lineage-by-lineage details appear in `analyses/vdpv-classification/vdpv_classification_summary.md`.*",
-          nrow(canon_vdpv), sum(canon_vdpv$n_isolates_active), sum(!canon_vdpv$is_vp1_capsid_recombinant))
+  lineage_evidence_note(scored_vdpv),
+  "",
+  sprintf("QC excluded %d lineages. Without screening, %d would have reached 2:1 in the cVDPV direction. Their true classes are unknown. See the [lineage report](../vdpv-classification/vdpv_classification_summary.md) for the individual scores.", nrow(recomb), sum(recomb$unscreened_median_p_balanced >= 2/3)),
+  "",
+  sprintf("**Figure 3B.** The raw diagnostic (`ood_env_vdpv_audit.csv`, ≥40 synonymous changes) counts %d records. Removing %d technical duplicates leaves %d active isolates, all with >40 changes. Of these, %d came from a single Slovakian lineage. At 2:1, %d/%d isolates favored iVDPV. Using one median per lineage gives %d/%d iVDPV-like, %d/%d cVDPV-like and %d/%d below 2:1. These are descriptive comparisons without reference labels.",
+          n_env_raw, sum(vdpv_iso$is_technical_replicate & vdpv_iso$d_s >= 40 & !vdpv_iso$vp1_is_intertypic_recombinant),
+          nrow(env_ext), n_svk, sum(env_ext$p_balanced <= 1/3), nrow(env_ext),
+          sum(env_lin$p_balanced <= 1/3), nrow(env_lin), sum(env_lin$p_balanced >= 2/3), nrow(env_lin),
+          sum(env_lin$p_balanced > 1/3 & env_lin$p_balanced < 2/3), nrow(env_lin))
 )
 
 writeLines(md_lines, file.path(out_dir, "paper_tables.md"))
