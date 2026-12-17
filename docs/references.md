@@ -1,6 +1,6 @@
 # Scoped Reference List & Zotero Pull-and-Skim Checklist
 
-The [bibliography](references.bib) contains 42 peer-reviewed papers, two WHO/GPEI reports, and two data/code repositories (`46` entries total). The Zotero checklist below covers the original 37 papers, followed by subsequent verified additions (§4–5). PubMed-indexed entries were fetch-verified via NCBI E-utilities and cross-checked against the local Zotero library.
+The [bibliography](references.bib) contains 43 peer-reviewed papers, two WHO/GPEI reports, and two data/code repositories (`47` entries total). The Zotero checklist below covers the original 37 papers, followed by subsequent verified additions (§4–5). PubMed-indexed entries were fetch-verified via NCBI E-utilities and cross-checked against the local Zotero library.
 
 ---
 
@@ -60,3 +60,4 @@ The [bibliography](references.bib) contains 42 peer-reviewed papers, two WHO/GPE
 | `snider2023` | Snider et al. (2023) *Vaccine* 41(Suppl 1):A58–A69 | In Zotero | Philippines 2019–2020 concurrent `iVDPV2`/`cVDPV2` (remotely linked by `11` shared nt; early Philippines isolates had `13` AA substitutions, high vs. nt divergence; PID origin cannot be excluded) | [PMC10546869](https://pmc.ncbi.nlm.nih.gov/articles/PMC10546869/) |
 | `macklin2020` | Macklin et al. (2020) *MMWR* 69(28):913–917 | In Zotero | Initial MMWR report noting the Philippines August 2019 `iVDPV2` (5-yr-old with complex immune disorder, `7%` VP1 divergence) sharing similar divergence/possible common origin with the 2019–2020 `cVDPV2` outbreak (also summarized in `estivariz2024`) | [PMC7366852](https://pmc.ncbi.nlm.nih.gov/articles/PMC7366852/) |
 | `who2025gcc27` | WHO / GCC (2026) *27th GCC Meeting Summary Report* (Geneva, 26–27 Nov 2025), pp. 20, 23–24 | Official GPEI PDF | Documents Algeria's January 2025 `cVDPV1` AFP case and linked environmental sample genetically linked to an `iVDPV1` spillover from a PID patient (*"first documented instance of a cVDPV1 emergence of presumed iVDPV origin"*) | [PDF](https://polioeradication.org/wp-content/uploads/2026/07/27th-meeting-of-the-Global-Commission-for-the-Certification-of-Eradication-of-Poliomyelitis-26-27-November-2025.pdf) |
+| `bentley1984` | Bentley (1984) *Commun ACM* 27(9):865–873 | Methods reference | Canonical publication of Jay Kadane's $O(L)$ maximum-subarray algorithm used for the exact intra-VP1 intertypic recombinant scan | [DOI](https://doi.org/10.1145/358234.381162) |
