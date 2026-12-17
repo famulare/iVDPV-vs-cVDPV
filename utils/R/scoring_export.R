@@ -177,24 +177,11 @@ export_model_parameter_table <- function(fit_obj, gatekeeper_tier = "primary") {
       kappa_i = ki_vec,
       m_c_ceiling = mc_vec,
       m_i_ceiling = mi_vec,
-      omega_neut = p$omega_neut,
-      ivdpv_early_mult = p$ivdpv_early_mult,
       theta = p$theta_c,
       ds_buffer = fit_obj$ds_buffer
     )
   } else {
-    tibble(
-      serotype = sts,
-      gatekeeper_tier = gatekeeper_tier,
-      trajectory_form = form,
-      alpha_serotype = unname(p$alpha[sts]),
-      tau = p$tau,
-      omega_c = p$omega_c,
-      omega_i = p$omega_i,
-      ivdpv_early_mult = p$ivdpv_early_mult,
-      theta = p$theta_c,
-      ds_buffer = fit_obj$ds_buffer
-    )
+    stop("Unsupported trajectory_form for export: ", form)
   }
 }
 

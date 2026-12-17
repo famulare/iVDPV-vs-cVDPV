@@ -122,7 +122,7 @@ prepare_vp1_feature_table <- function(meta,
 
   div_cols <- c(
     "comparable_nt", "comparable_codons", "indel_codons", "indel_events",
-    "internal_del_nt", "has_frameshift", "assessable_codons",
+    "internal_del_nt", "has_frameshift", "assessable_codons", "syn_assessable_codons",
     "synonymous_codons", "nonsynonymous_sub_codons", "nonsynonymous_codons",
     "gk_total_codons", "gk_assessable_codons", "gk_nonsynonymous_codons",
     "bg_total_codons", "bg_assessable_codons", "bg_nonsynonymous_codons",

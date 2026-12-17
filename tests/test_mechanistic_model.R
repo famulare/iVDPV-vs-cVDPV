@@ -5,13 +5,11 @@
 suppressPackageStartupMessages({
   library(tidyverse)
   library(mgcv)
-  library(lme4)
 })
 
 source(file.path("utils", "R", "common.R"))
 source(file.path("utils", "R", "validation.R"))
 source(file.path("utils", "R", "generative_models.R"))
-source(file.path("utils", "R", "site_discovery.R"))
 source(file.path("utils", "R", "scoring_export.R"))
 
 # --- 1. Gatekeeper & POLIO_unified MSA codon map match canonical Sabin refs ---
@@ -96,6 +94,29 @@ stopifnot(
   st_amb$gk_nonsynonymous_codons == 1L
 )
 
+# IUPAC Option 2 + 0.5 d_s resolution invariants:
+#   - het_ref_and_syn (TTY vs TTT): Y = 0 integer in assessable_codons; +0.5 in synonymous_codons
+#   - strictly_syn_diff (CTY vs CTA): Y = 0 integer; +1.0 syn, +1L syn_nt_diffs
+#   - strictly_nonsyn (ACY vs GCT): Y = 1 integer; +1L bg_nt_diffs
+#   - het_ref_and_nonsyn (RCT vs GCT) & NNN: dropped from both denominators
+#   - 4-fold N (GGN vs GGG): Y = 0 integer in assessable_codons; dropped from syn_assessable_codons
+st_iupac <- codon_divergence_stats(
+  ref_nt = "TTTCTAGCTGCTTTTGGG",
+  query_nt = "TTYCTYACYRCTNNNGGN",
+  label = "iupac_opt2"
+)
+stopifnot(
+  st_iupac$comparable_codons == 0L,
+  st_iupac$assessable_codons == 4L,
+  st_iupac$syn_assessable_codons == 3L,
+  abs(st_iupac$synonymous_codons - 1.5) < 1e-12,
+  st_iupac$nonsynonymous_codons == 1L,
+  st_iupac$syn_nt_diffs == 1L,
+  st_iupac$bg_nt_diffs == 1L,
+  abs(st_iupac$d_s - 1.5 * 6 / 3) < 1e-12,
+  abs(st_iupac$d_n - 1 * 6 / 4) < 1e-12
+)
+
 # --- 3. Curated grouping, replicate-safety & balanced-weight invariants -------
 meta_raw <- load_curated_vp1_metadata() |>
   filter(!is.na(classifier_class))
@@ -166,61 +187,66 @@ stopifnot(
   abs(saturating_clock_integral(0.05, 40) - (1 - exp(-2)) / 0.05) < 1e-12
 )
 
-# --- 5. Generative vead044 NB models (locked unified saturating & linear) -----
-fit_uni <- fit_single_channel_nb_model(
-  tr_dedup, trajectory_form = "unified_saturating",
-  shared_dispersion = TRUE, allow_serotype_offsets = TRUE
-)
-fit_lin <- fit_single_channel_nb_model(
-  tr_dedup, trajectory_form = "linear",
-  shared_dispersion = TRUE, allow_serotype_offsets = TRUE
+# --- 5. Single-channel saturating NB comparator & scoped 4-model registry ----
+fit_1ch <- fit_single_channel_nb_model(
+  tr_dedup, serotype_kappa_i = TRUE, use_vdpv_truncation = TRUE,
+  outcome_compartment = "bg"
 )
 stopifnot(
-  fit_uni$convergence == 0L,
-  fit_lin$convergence == 0L,
-  fit_uni$params$kappa_c > fit_uni$params$kappa_i,
-  fit_uni$params$m_c < fit_uni$params$m_i
+  fit_1ch$convergence == 0L,
+  all(fit_1ch$params$kappa_c > fit_1ch$params$kappa_i),
+  all(fit_1ch$params$m_c < fit_1ch$params$m_i)
 )
 
-for (fit_nb in list(fit_uni, fit_lin)) {
-  # Physics guardrail 1: strict monotonicity in bg_nonsynonymous_codons for d_s > 0
-  for (vt in c("PV1", "PV2", "PV3")) {
-    mono_df <- tibble(
-      virus_type = factor(vt, levels = c("PV1", "PV2", "PV3")),
-      d_s = 25,
-      bg_nonsynonymous_codons = 0:25,
-      bg_exposure = 1.0,
-      gk_assessable_codons = 0L,
-      gk_nonsynonymous_codons = 0L
-    )
-    pr_m <- predict_single_channel_nb_model(fit_nb, mono_df)
-    stopifnot(all(diff(pr_m$llr) < 0))
-    # Zero lower-tail artifact at y = 0, d_s = 25 (must clearly favor cVDPV!)
-    stopifnot(pr_m$p_balanced[[1L]] > 0.70)
-  }
-
-  # Physics guardrail 2: origin neutrality, silent circulation at d_s=85, chronic iVDPV at d_s=80
-  extrap <- audit_extrapolation_grid(
-    list(single_channel_nb = fit_nb),
-    list(single_channel_nb = list(predict = predict_single_channel_nb_model)),
-    gatekeeper_tier = "primary"
+# Physics guardrail 1: strict monotonicity in bg_nonsynonymous_codons for d_s > 0
+for (vt in c("PV1", "PV2", "PV3")) {
+  mono_df <- tibble(
+    virus_type = factor(vt, levels = c("PV1", "PV2", "PV3")),
+    d_s = 25,
+    bg_nonsynonymous_codons = 0:25,
+    bg_exposure = 1.0,
+    gk_assessable_codons = 0L,
+    gk_nonsynonymous_codons = 0L
   )
-  orig_p <- extrap |> filter(scenario == "origin_sabin") |> pull(p_balanced)
-  silent_p <- extrap |> filter(scenario == "silent_circ_ds85_low_bg") |> pull(p_balanced)
-  chronic_p <- extrap |> filter(scenario == "chronic_ivdpv_ds80") |> pull(p_balanced)
-  stopifnot(
-    all(abs(orig_p - 0.50) < 0.05),
-    all(silent_p > 0.85),
-    all(chronic_p < 0.10)
-  )
+  pr_m <- predict_single_channel_nb_model(fit_1ch, mono_df)
+  stopifnot(all(diff(pr_m$llr) < 0))
+  # Zero lower-tail artifact at y = 0, d_s = 25 (must clearly favor cVDPV!)
+  stopifnot(pr_m$p_balanced[[1L]] > 0.70)
+}
 
-  # Verify closed-form parameter table export on single-channel benchmark fits
-  pt_1ch <- export_model_parameter_table(fit_nb, gatekeeper_tier = "primary")
-  stopifnot(nrow(pt_1ch) == 3L, all(c("PV1", "PV2", "PV3") %in% pt_1ch$serotype))
+# Physics guardrail 2: origin neutrality, silent circulation at d_s=85, chronic iVDPV at d_s=80
+extrap <- audit_extrapolation_grid(
+  list(single_channel_bg_saturating = fit_1ch),
+  list(single_channel_bg_saturating = list(predict = predict_single_channel_nb_model)),
+  gatekeeper_tier = "primary"
+)
+orig_p <- extrap |> filter(scenario == "origin_sabin") |> pull(p_balanced)
+silent_p <- extrap |> filter(scenario == "silent_circ_ds85_low_bg") |> pull(p_balanced)
+chronic_p <- extrap |> filter(scenario == "chronic_ivdpv_ds80") |> pull(p_balanced)
+stopifnot(
+  all(abs(orig_p - 0.50) < 0.05),
+  all(silent_p > 0.85),
+  all(chronic_p < 0.10)
+)
+
+# Verify closed-form parameter table export on single-channel comparator
+pt_1ch <- export_model_parameter_table(fit_1ch, gatekeeper_tier = "primary")
+stopifnot(nrow(pt_1ch) == 3L, all(c("PV1", "PV2", "PV3") %in% pt_1ch$serotype))
+
+# Verify scoped 4-model registry contains exactly the 4 planned models and fits cleanly
+specs_4 <- build_benchmark_model_specs()
+stopifnot(identical(
+  names(specs_4),
+  c("two_channel_core_nag", "single_channel_bg_saturating", "logistic_two_channel", "hgam_reml_two_channel")
+))
+for (nm in c("logistic_two_channel", "hgam_reml_two_channel")) {
+  fm <- specs_4[[nm]]$fit(tr_dedup)
+  pm <- specs_4[[nm]]$predict(fm, head(tr_dedup, 10L))
+  stopifnot(nrow(pm) == 10L, all(is.finite(pm$llr)), all(is.finite(pm$llr_se)))
 }
 
 # Core deleterious-load mechanistic proxy check (on single-channel baseline fit)
-rf_v2 <- compute_core_deleterious_load_proxy(tr_dedup, fit_uni)
+rf_v2 <- compute_core_deleterious_load_proxy(tr_dedup, fit_1ch)
 stopifnot(
   all(rf_v2$core_deleterious_load_proxy > 0 & rf_v2$core_deleterious_load_proxy <= 1.0 + 1e-12),
   mean(rf_v2$core_deleterious_load_proxy[tr_dedup$y == 1L]) >
@@ -333,4 +359,4 @@ stopifnot(
   max(abs(triage_2ch$posterior_c - par_2ch$posterior_c)) < 1e-10
 )
 
-cat("All v2.1 MSA-compartment, GPEI-truncation, two-channel Core+N-Ag, and parity tests PASSED.\n")
+cat("All v2.2 IUPAC Option-2, MSA-compartment, GPEI-truncation, two-channel Core+N-Ag, 4-model comparator, and parity tests PASSED.\n")

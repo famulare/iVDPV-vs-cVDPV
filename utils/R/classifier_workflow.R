@@ -2,24 +2,23 @@ suppressPackageStartupMessages({
   library(tidyverse)
   library(patchwork)
   library(mgcv)
-  library(lme4)
 })
 
 source(file.path("utils", "R", "common.R"))
 source(file.path("utils", "R", "validation.R"))
 source(file.path("utils", "R", "generative_models.R"))
-source(file.path("utils", "R", "site_discovery.R"))
 source(file.path("utils", "R", "scoring_export.R"))
 
-# Production v2.1 iVDPV-vs-cVDPV classifier workflow.
+# Production v2.2 iVDPV-vs-cVDPV directional risk-scoring workflow.
 #
 # Primary model (`two_channel_core_nag`):
 #   Joint two-channel `vead044` unified saturating Negative Binomial trajectory
-#   model on `POLIO_unified` MSA-aligned VP1 compartments (Gatekeepers stripped;
-#   background partitioned a priori into Structural Core ~267-270 codons and
-#   Antigenic Surface Loops N-Ag1/2/3a ~28-31 codons):
-#     - Observation model (training ONLY): exact GPEI VDPV-threshold left-
-#       truncation (PV1/PV3 >= 10 nt, PV2 >= 6 nt) via positive discrete
+#   model on `POLIO_unified` MSA-aligned VP1 compartments (primary Sabin
+#   attenuation gatekeepers stripped first; background partitioned a priori
+#   into Structural Core ~267-270 codons and Neutralizing Antigenic Surface
+#   Loops N-Ag1/2/3a ~28-31 codons):
+#     - Observation model (training ONLY): definitional GPEI VDPV-threshold
+#       left-truncation (PV1/PV3 >= 10 nt, PV2 >= 6 nt) via positive discrete
 #       convolution on Core + N-Ag; epidemiologically linked sub-threshold
 #       isolates enter uncensored. Prediction ALWAYS uses the untruncated
 #       generative LLR (continuous below, at, and above the GPEI cutoff).
@@ -30,9 +29,15 @@ source(file.path("utils", "R", "scoring_export.R"))
 #       transmission-adaptation offset delta_nag_s (shrinks to ~0 for PV1/PV2
 #       while accommodating PV3's N-Ag3a adaptive burst with origin neutrality).
 #
-# Companion site-level survival discovery layer:
-#   Per-codon cloglog survival discovery on `POLIO_unified` MSA coordinates
-#   directly mirroring the two-channel saturating hazard functional form.
+# Scoped Supplement comparators (identical balanced cluster-epoch weights
+# summing to N_units = 104):
+#   - `single_channel_bg_saturating`: 1-channel unpartitioned Core+N-Ag NB
+#   - `logistic_two_channel`: linear weighted GLM on two-channel features
+#   - `hgam_reml_two_channel`: comparably regularized REML hierarchical GAM
+#
+# Descriptive alignment summary:
+#   Empirical lineage-weighted per-codon nonsynonymous mutation frequencies on
+#   `POLIO_unified` MSA coordinates (`vp1_codon_frequencies.csv`).
 #
 # Evaluation & governance:
 #   - Uses curated emergence/patient lineage groups (`vdpv_lineage_group`) from
@@ -42,7 +47,7 @@ source(file.path("utils", "R", "scoring_export.R"))
 #     holdout; external validation against held-out `Sabin-like` sequences and
 #     long-term OOD environmental `VDPV`s.
 #   - Wild polioviruses (`wild`) are retained in `scored_vp1_reference_metadata` for
-#     downstream science but strictly excluded from classifier training/scoring.
+#     downstream science but strictly excluded from training/scoring.
 
 classifier_config <- function(project_dir = getwd(),
                               data_dir = file.path("data", "curated"),
@@ -51,16 +56,10 @@ classifier_config <- function(project_dir = getwd(),
                               gatekeeper_tier = "primary",
                               group_col = NULL,
                               benchmark_models = c(
-                                "legacy_gam_pooled",
-                                "legacy_gam_independent",
-                                "hgam_reml_background",
-                                "logistic_gatekeeper_split",
-                                "single_channel_saturating_untruncated",
-                                "single_channel_saturating_truncated",
-                                "single_channel_serotype_kappa",
-                                "two_channel_core_only",
                                 "two_channel_core_nag",
-                                "single_channel_linear_slope"
+                                "single_channel_bg_saturating",
+                                "logistic_two_channel",
+                                "hgam_reml_two_channel"
                               )) {
   list(
     project_dir = project_dir,
@@ -145,25 +144,25 @@ load_or_build_classifier_cache <- function(config = classifier_config(),
     cur_hashes <- cur_manifest$outputs_sha256
     cached_hashes <- if (is.list(artifacts)) artifacts$source_manifest$outputs_sha256 else NULL
     schema_ok <- is.list(artifacts) &&
-      identical(artifacts$schema_version, "v2.1") &&
+      identical(artifacts$schema_version, "v2.2") &&
       identical(artifacts$primary_model_name, "two_channel_core_nag") &&
-      !is.null(artifacts$site_discovery) &&
+      !is.null(artifacts$codon_frequencies) &&
       !is.null(artifacts$baseline_single_channel_model)
     hashes_ok <- is.null(cur_hashes) || identical(cached_hashes, cur_hashes)
 
     if (schema_ok && hashes_ok) {
       meta <- readRDS(paths$metadata_rds)
       if (!isTRUE(quiet)) {
-        cat(sprintf("Loaded v2.1 classifier cache from: %s\n", paths$cache_dir))
+        cat(sprintf("Loaded v2.2 classifier cache from: %s\n", paths$cache_dir))
       }
       return(list(artifacts = artifacts, meta = meta, cache_paths = paths, rebuilt = FALSE))
     }
     if (!isTRUE(quiet)) {
-      cat("Local v2.1 classifier cache is out of date with data/curated/source_manifest.json — rebuilding...\n")
+      cat("Local v2.2 classifier cache is out of date with schema or data/curated/source_manifest.json — rebuilding...\n")
     }
   } else if (!isTRUE(quiet)) {
     cat(sprintf(
-      "Local v2.1 classifier cache not found in %s — running classifier workflow from data/curated/ (~2 min)...\n",
+      "Local v2.2 classifier cache not found in %s — running classifier workflow from data/curated/ (~1 min)...\n",
       paths$cache_dir
     ))
   }
@@ -257,7 +256,7 @@ run_classifier_workflow <- function(config = classifier_config()) {
   out_dir <- file.path(config$project_dir, config$output_dir)
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
-  cat(sprintf("=== iVDPV vs. cVDPV Classifier v2.1 Workflow (tier=%s) ===\n", config$gatekeeper_tier))
+  cat(sprintf("=== iVDPV vs. cVDPV Directional Scoring v2.2 Workflow (tier=%s) ===\n", config$gatekeeper_tier))
   source_manifest <- read_source_manifest(config)
   gk_catalog <- validate_vp1_gatekeeper_catalog(
     project_dir = config$project_dir,
@@ -294,17 +293,17 @@ run_classifier_workflow <- function(config = classifier_config()) {
     sum(tr_active$y_min_bg > 0L)
   ))
 
-  # 2. Fit primary 2-channel structural model (two_channel_core_nag) & benchmark ladder
+  # 2. Fit primary 2-channel structural model (`two_channel_core_nag`) & 3 scoped comparators
   all_specs <- build_benchmark_model_specs()
   bench_names <- intersect(config$benchmark_models, names(all_specs))
-  for (req_m in c("two_channel_core_nag", "single_channel_saturating_untruncated")) {
+  for (req_m in c("two_channel_core_nag", "single_channel_bg_saturating")) {
     if (!req_m %in% bench_names) bench_names <- c(bench_names, req_m)
   }
   bench_specs <- all_specs[bench_names]
 
   full_fits <- map(bench_specs, ~ .x$fit(tr_active))
   primary_fit <- full_fits$two_channel_core_nag
-  baseline_fit <- full_fits$single_channel_saturating_untruncated
+  baseline_fit <- full_fits$single_channel_bg_saturating
 
   # 3. Run exact parallelized leave-one-cluster-out CV & chronological holdout
   cat(sprintf("Running exact %d-group LOCO-CV across %d models...\n",
@@ -408,18 +407,15 @@ run_classifier_workflow <- function(config = classifier_config()) {
       .groups = "drop"
     )
 
-  # 7. Run per-codon cloglog survival site discovery on POLIO_unified MSA coordinates
-  cat("Running VP1 per-codon survival site discovery on POLIO_unified MSA coordinates...\n")
-  t1 <- Sys.time()
-  site_discovery <- run_vp1_site_discovery(
+  # 7. Descriptive empirical lineage-weighted per-codon alignment frequencies
+  cat("Computing empirical lineage-weighted VP1 codon mutation frequencies on POLIO_unified MSA...\n")
+  codon_frequencies <- summarize_vp1_codon_frequencies(
     train_df,
-    two_channel_fit = primary_fit,
     gatekeeper_tier = config$gatekeeper_tier,
     project_dir = config$project_dir,
     data_dir = config$data_dir,
     reference_dir = config$reference_dir
   )
-  cat(sprintf("VP1 site discovery finished in %.1f sec.\n", as.numeric(difftime(Sys.time(), t1, units = "secs"))))
 
   # 8. Export self-contained two-channel model parameter table
   two_channel_params <- export_model_parameter_table(primary_fit, gatekeeper_tier = config$gatekeeper_tier)
@@ -440,10 +436,6 @@ run_classifier_workflow <- function(config = classifier_config()) {
   plot_sabin_like_early_validation(
     meta_scored, primary_fit, baseline_fit = baseline_fit,
     out_path = file.path(out_dir, "sabin_like_early_validation.png")
-  )
-  plot_vp1_site_discovery(
-    site_discovery,
-    out_path = file.path(out_dir, "vp1_site_discovery_msa.png")
   )
   plot_cvdpv_score_by_class(
     meta_scored, config$color_map,
@@ -471,16 +463,12 @@ run_classifier_workflow <- function(config = classifier_config()) {
   write.csv(extrap_tbl, file.path(out_dir, "extrapolation_audit.csv"), row.names = FALSE)
   write.csv(prior_tbl, file.path(out_dir, "gpei_prior_scenarios.csv"), row.names = FALSE)
   write.csv(sabin_like_validation, file.path(out_dir, "sabin_like_early_validation.csv"), row.names = FALSE)
-  write.csv(site_discovery$sites, file.path(out_dir, "vp1_site_discovery_sites.csv"), row.names = FALSE)
-  write.csv(site_discovery$baselines, file.path(out_dir, "vp1_site_discovery_baselines.csv"), row.names = FALSE)
-  write.csv(site_discovery$permissibility_summary, file.path(out_dir, "vp1_site_discovery_permissibility.csv"), row.names = FALSE)
-  write.csv(site_discovery$micro_curves, file.path(out_dir, "vp1_site_discovery_micro_closure.csv"), row.names = FALSE)
-  write.csv(site_discovery$msa_homologs, file.path(out_dir, "vp1_site_discovery_msa_homologs.csv"), row.names = FALSE)
+  write.csv(codon_frequencies, file.path(out_dir, "vp1_codon_frequencies.csv"), row.names = FALSE)
   write.csv(two_channel_params, file.path(out_dir, "two_channel_model_params.csv"), row.names = FALSE)
   readr::write_csv(meta_scored, file.path(out_dir, "scored_vp1_reference_metadata.csv.gz"))
 
   artifacts <- list(
-    schema_version = "v2.1",
+    schema_version = "v2.2",
     primary_model_name = "two_channel_core_nag",
     primary_model = primary_fit,
     baseline_single_channel_model = baseline_fit,
@@ -499,7 +487,7 @@ run_classifier_workflow <- function(config = classifier_config()) {
     ood_env_vdpv = ood_tbl,
     extrapolation_audit = extrap_tbl,
     sabin_like_validation = sabin_like_validation,
-    site_discovery = site_discovery,
+    codon_frequencies = codon_frequencies,
     prior_scenarios = prior_tbl,
     two_channel_params = two_channel_params,
     color_map = config$color_map,
@@ -512,9 +500,9 @@ run_classifier_workflow <- function(config = classifier_config()) {
   readr::write_rds(artifacts, cache_paths$artifacts_rds, compress = "gz")
   readr::write_rds(meta_scored, cache_paths$metadata_rds, compress = "gz")
 
-  cat("\nPrimary fitted parameters (two_channel_core_nag, v2.1):\n")
+  cat("\nPrimary fitted parameters (two_channel_core_nag, v2.2):\n")
   print(primary_fit$params)
-  cat("\nWrote v2.1 production classifier tables/figures to:", out_dir, "\n")
+  cat("\nWrote v2.2 production classifier tables/figures to:", out_dir, "\n")
   cat("Wrote gitignored local R cache to:", cache_paths$cache_dir, "\n")
 
   invisible(list(artifacts = artifacts, meta = meta_scored, cache_paths = cache_paths))

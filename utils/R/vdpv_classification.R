@@ -9,7 +9,7 @@ suppressPackageStartupMessages({
 #
 # Uses canonical curated `vdpv_lineage_group` assignments (Release 5.5.0+),
 # collision-safe technical replicate deduplication, the sequence-level
-# intra-VP1 intertypic capsid recombinant QC screen, and the promoted v2.1
+# intra-VP1 intertypic capsid recombinant QC screen, and the promoted v2.2
 # two-channel Core + N-Ag vead044 classifier.
 
 VDPV_TIER_LEVELS <- c(
@@ -116,7 +116,7 @@ classify_unclassified_vdpv_isolates <- function(meta_scored,
   # Never drop unresolved anomaly rows via replicate logic
   is_rep[vdpv$is_unresolved_anomaly] <- FALSE
 
-  # Compute unscreened counterfactual v2.1 clock score for transparent QC auditing
+  # Compute unscreened counterfactual v2.2 clock score for transparent QC auditing
   raw_pred <- predict_two_channel_nb_model(primary_fit, vdpv)
 
   vdpv |>
@@ -595,7 +595,7 @@ write_vdpv_classification_report <- function(iso_tbl, lineage_tbl, out_md_path, 
   lines <- c(
     "# Sequence evidence in historically unclassified VDPV and VDPV-n lineages",
     "",
-    sprintf("The v2.1 two-channel model summarizes `enterovirus-genbank-curated` Release %s. The balanced score gives cVDPV and iVDPV equal prior weight. Higher scores favor cVDPV and 50%% indicates even odds. All attributions remain provisional.", source_manifest$release_version %||% "5.5.0"),
+    sprintf("The v2.2 two-channel model summarizes `enterovirus-genbank-curated` Release %s. The balanced score gives cVDPV and iVDPV equal prior weight. Higher scores favor cVDPV and 50%% indicates even odds. All attributions remain provisional.", source_manifest$release_version %||% "5.5.0"),
     "",
     "## 1. Records and exclusions",
     "",

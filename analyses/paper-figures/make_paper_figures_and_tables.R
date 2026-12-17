@@ -291,27 +291,26 @@ fig1 <- p1_a / p1_b + plot_layout(heights = c(0.88, 1.85))
 ggsave(file.path(out_dir, "Fig1_vp1_biology_and_trajectories.png"), fig1, width = 12.2, height = 9.4, dpi = 300)
 
 # ==============================================================================
-# FIGURE 2: Which Individual VP1 Residues Drive Outbreak vs. Chronic Shedding?
+# FIGURE 2: Empirical VP1 Codon Substitution Frequencies (Outbreaks vs. Chronic)
 # ==============================================================================
 
-sites_df <- art$site_discovery$sites |>
+sites_df <- art$codon_frequencies |>
   filter(compartment != "GK") |>
   mutate(
     vt_lbl = factor(vt_labels[virus_type], levels = vt_labels),
-    # Convert log-hazard ratio (natural log) to intuitive log2 fold-rate difference
-    log2_fc = gamma_c_vs_i / log(2),
+    diff_pct = 100 * wfreq_diff_c_minus_i,
     direction = case_when(
-      gamma_c_vs_i >= 0.45 & n_c_lin_mut >= 2L ~ "Faster in outbreaks (cVDPV)",
-      gamma_c_vs_i <= -0.45 & n_i_lin_mut >= 2L ~ "Faster in chronic shedders (iVDPV)",
-      TRUE ~ "No strong difference"
+      diff_pct >= 15 & n_c_lin_mut >= 2L ~ "Higher prevalence in outbreaks (cVDPV)",
+      diff_pct <= -15 & n_i_lin_mut >= 2L ~ "Higher prevalence in chronic shedders (iVDPV)",
+      TRUE ~ "Small / rare difference"
     ),
     raw_lbl = case_when(
       virus_type == "PV3" & vp1_codon == 290L ~ sprintf("D290\n(%d/%d cVDPV3)", n_c_lin_mut, n_c_lin_tot),
       virus_type == "PV3" & vp1_codon == 287L ~ sprintf("N287/288\n(%d/%d vs %d/%d)", n_c_lin_mut, n_c_lin_tot, n_i_lin_mut, n_i_lin_tot),
       virus_type == "PV3" & vp1_codon == 105L ~ sprintf("M105\n(%d/%d cVDPV3)", n_c_lin_mut, n_c_lin_tot),
-      virus_type == "PV2" & vp1_codon == 21L  ~ "P21",
-      virus_type == "PV1" & vp1_codon == 8L   ~ "S8",
-      gamma_c_vs_i <= -0.55 & n_i_lin_mut >= 2L ~ paste0(ref_aa, vp1_codon),
+      virus_type == "PV1" & vp1_codon == 295L ~ "S295",
+      virus_type == "PV2" & vp1_codon == 294L ~ "P294",
+      diff_pct <= -25 & n_i_lin_mut >= 2L ~ paste0(ref_aa, vp1_codon),
       TRUE ~ ""
     )
   )
@@ -327,23 +326,23 @@ lbl_f2 <- sites_df |>
   filter(nzchar(raw_lbl)) |>
   mutate(
     x_pos = case_when(
-      virus_type == "PV3" & vp1_codon == 287L ~ msa_codon - 16,
+      virus_type == "PV3" & vp1_codon == 287L ~ msa_codon - 18,
       virus_type == "PV3" & vp1_codon == 290L ~ msa_codon + 2,
       TRUE ~ as.numeric(msa_codon)
     ),
     y_pos = case_when(
-      virus_type == "PV3" & vp1_codon == 290L ~ log2_fc + 0.50,
-      virus_type == "PV3" & vp1_codon == 287L ~ log2_fc + 0.45,
-      virus_type == "PV3" & vp1_codon == 105L ~ log2_fc + 0.45,
-      log2_fc > 0 ~ log2_fc + 0.30,
-      TRUE ~ log2_fc - 0.32
+      virus_type == "PV3" & vp1_codon == 290L ~ diff_pct + 18,
+      virus_type == "PV3" & vp1_codon == 287L ~ diff_pct + 16,
+      virus_type == "PV3" & vp1_codon == 105L ~ diff_pct + 16,
+      diff_pct > 0 ~ diff_pct + 9,
+      TRUE ~ diff_pct - 10
     )
   )
 
 ann_f2_top <- nag_bands_f2 |>
   mutate(vt_lbl = factor("Type 1 (PV1)", levels = vt_labels))
 
-fig2 <- ggplot(sites_df, aes(x = msa_codon, y = log2_fc)) +
+fig2 <- ggplot(sites_df, aes(x = msa_codon, y = diff_pct)) +
   geom_rect(
     data = nag_bands_f2,
     aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf),
@@ -351,39 +350,39 @@ fig2 <- ggplot(sites_df, aes(x = msa_codon, y = log2_fc)) +
   ) +
   geom_text(
     data = ann_f2_top,
-    aes(x = mid, y = 2.45, label = lbl),
+    aes(x = mid, y = 92, label = lbl),
     inherit.aes = FALSE, size = 3.0, fontface = "bold", color = "#975A16"
   ) +
   geom_hline(yintercept = 0, color = "#4B5563", linewidth = 0.5) +
-  geom_hline(yintercept = c(-1, 1), linetype = "dotted", color = "#9CA3AF", linewidth = 0.45) +
-  geom_segment(aes(xend = msa_codon, y = 0, yend = log2_fc, color = direction), linewidth = 0.6) +
-  geom_point(aes(color = direction, size = direction != "No strong difference"), alpha = 0.9) +
+  geom_hline(yintercept = c(-25, 25), linetype = "dotted", color = "#9CA3AF", linewidth = 0.45) +
+  geom_segment(aes(xend = msa_codon, y = 0, yend = diff_pct, color = direction), linewidth = 0.6) +
+  geom_point(aes(color = direction, size = direction != "Small / rare difference"), alpha = 0.9) +
   geom_text(
     data = lbl_f2,
     aes(x = x_pos, y = y_pos, label = raw_lbl, color = direction),
-    size = 2.8, fontface = "bold", lineheight = 0.9, show.legend = FALSE
+    size = 2.8, fontface = "bold", lineheight = 0.9, check_overlap = TRUE, show.legend = FALSE
   ) +
   facet_grid(vt_lbl ~ .) +
   scale_color_manual(
     values = c(
-      "Faster in outbreaks (cVDPV)" = COL_C,
-      "Faster in chronic shedders (iVDPV)" = COL_I,
-      "No strong difference" = "#C5CBD3"
+      "Higher prevalence in outbreaks (cVDPV)" = COL_C,
+      "Higher prevalence in chronic shedders (iVDPV)" = COL_I,
+      "Small / rare difference" = "#C5CBD3"
     ),
     name = NULL
   ) +
   scale_size_manual(values = c(`FALSE` = 0.8, `TRUE` = 2.2), guide = "none") +
   scale_x_continuous(breaks = seq(0, 300, by = 50), limits = c(1, 312), expand = c(0.01, 0)) +
   scale_y_continuous(
-    breaks = c(-2, -1, 0, 1, 2),
-    labels = c("4× faster\nin iVDPV", "2× faster\nin iVDPV", "Equal", "2× faster\nin cVDPV", "4× faster\nin cVDPV"),
-    limits = c(-2.55, 2.75)
+    breaks = seq(-75, 75, by = 25),
+    labels = function(x) sprintf("%+d%%", x),
+    limits = c(-85, 112)
   ) +
   labs(
     x = "Aligned VP1 amino-acid position (shaded gold = surface antigenic loops N-Ag1, N-Ag2, N-Ag3a)",
-    y = "Relative amino-acid mutation rate\n(outbreaks vs. chronic shedders)",
-    title = "Individual VP1 residues separating circulating outbreaks from chronic shedders",
-    subtitle = "PV1 and PV2 show broad purifying selection against intrahost changes (blue, below zero);\nPV3 shows rapid outbreak adaptation concentrated in N-Ag3a (N287/N288/D290) and M105 (magenta, above zero)"
+    y = "Empirical lineage-weighted prevalence difference\n(cVDPV minus iVDPV, percentage points)",
+    title = "Empirical VP1 amino-acid substitution prevalence across circulating outbreaks and chronic shedders",
+    subtitle = "Directly from aligned sequences (no per-site model; gatekeepers excluded): PV1/PV2 show broad chronic-shedder excess across Core;\nPV3 shows concentrated early outbreak substitutions in N-Ag3a (N287/N288/D290) and M105"
   ) +
   theme_paper(base_size = 10.5) +
   theme(legend.position = "bottom")
@@ -885,7 +884,7 @@ df_to_md <- function(df) {
 md_lines <- c(
   "# Main paper tables",
   "",
-  sprintf("The v2.1 analysis uses `enterovirus-genbank-curated` Release %s. Counts below precede the subsets in each table. Dashes mark inapplicable counts.", art$source_manifest$release_version),
+  sprintf("The v2.2 analysis uses `enterovirus-genbank-curated` Release %s. Counts below precede the subsets in each table. Dashes mark inapplicable counts.", art$source_manifest$release_version),
   "",
   df_to_md(flow),
   "",

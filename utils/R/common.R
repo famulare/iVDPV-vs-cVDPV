@@ -36,6 +36,15 @@ vdpv_nt_threshold <- c(PV1 = 10L, PV2 = 6L, PV3 = 10L)
 
 .UNAMBIGUOUS_BASES <- c("A", "C", "G", "T")
 
+.IUPAC_BASES <- list(
+  A = "A", C = "C", G = "G", T = "T",
+  R = c("A", "G"), Y = c("C", "T"), S = c("G", "C"),
+  W = c("A", "T"), K = c("G", "T"), M = c("A", "C"),
+  B = c("C", "G", "T"), D = c("A", "G", "T"),
+  H = c("A", "C", "T"), V = c("A", "C", "G"),
+  N = c("A", "C", "G", "T")
+)
+
 split_chars <- function(x) {
   strsplit(as.character(x), "", fixed = TRUE)[[1L]]
 }
@@ -260,9 +269,23 @@ validate_vp1_msa_codon_map <- function(project_dir = getwd(),
 #     affected codon counts as +1 nonsynonymous difference (`indel_codons`),
 #     and any run whose length is not divisible by 3 sets `has_frameshift = TRUE`.
 #   - `comparable_codons`: codons where both reference and query have 3
-#     unambiguous A/C/G/T bases. Ambiguity codes reduce the denominator rather
-#     than inventing false mismatches.
-#   - `assessable_codons = comparable_codons + indel_codons` (disjoint).
+#     unambiguous A/C/G/T bases.
+#   - IUPAC ambiguity handling (Option 2 + uniform allele-mixture d_s):
+#       * Nonsynonymous channels keep exact integer counts (Y in {0, 1}):
+#         non-gap IUPAC codons whose expansions all translate to the Sabin AA
+#         (e.g. `TTY` vs `TTT`, `CTY` vs `CTA`, or 4-fold 3rd-pos `N`) remain
+#         in `assessable_codons` with Y = 0; codons where NO expansion matches
+#         the Sabin AA (e.g. `ACY` vs `GCT`) remain in `assessable_codons` with
+#         Y = 1; only genuinely AA-ambiguous codons drop from the nonsynonymous
+#         denominator/exposure.
+#       * Synonymous clock (`d_s`): strictly synonymous IUPAC diffs (`CTA` ->
+#         `CTY`) count +1.0; non-`N` heterozygous ref/syn mixtures (`TTT` ->
+#         `TTY`) contribute their uniform allele-mixture expectation
+#         (`mean(alts != ref_codon)`, i.e. 0.5 for 2-base R/Y/S/W/K/M); `N`-
+#         containing ref-or-syn codons and AA-ambiguous codons drop from
+#         `syn_assessable_codons`.
+#   - `assessable_codons`: AA-assessable codons (exact A/C/G/T + AA-resolved
+#     IUPAC + in-frame indel codons).
 #   - `d_n` and `d_s` are codon-level nonsynonymous (including in-frame indel
 #     codons) and synonymous counts rescaled to full VP1 codon length so near-
 #     complete or ambiguity-bearing VP1 sequences lie on the same scale as
@@ -271,6 +294,9 @@ validate_vp1_msa_codon_map <- function(project_dir = getwd(),
 #     nonsynonymous codons and assessable denominators are also partitioned
 #     disjointly into gatekeeper (`gk_*`, `d_n_gk`) and background (`bg_*`,
 #     `d_n_bg`, `bg_exposure`) components for integer count modeling.
+#     Gatekeepers take precedence over both N-Ag and Core so canonical
+#     attenuating sites never enter `core_nonsynonymous_codons` or
+#     `nag_nonsynonymous_codons`.
 codon_divergence_stats <- function(ref_nt, query_nt, label = "query",
                                    gatekeeper_codons = integer(0L),
                                    nag_codons = integer(0L)) {
@@ -325,7 +351,8 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query",
       internal_del_nt = 0L,
       has_frameshift = FALSE,
       assessable_codons = 0L,
-      synonymous_codons = 0L,
+      syn_assessable_codons = 0L,
+      synonymous_codons = 0.0,
       nonsynonymous_sub_codons = 0L,
       nonsynonymous_codons = 0L,
       gk_total_codons = gk_total_codons,
@@ -381,18 +408,24 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query",
     has_frameshift <- FALSE
   }
 
-  # Codon-level classification
+  # Codon-level classification (exact A/C/G/T fast path + IUPAC Option 2 resolution)
   r_cod_mat <- matrix(r_chr, nrow = 3L, ncol = vp1_codons)
   q_cod_mat <- matrix(q_chr, nrow = 3L, ncol = vp1_codons)
+  r_base_mat <- matrix(r_is_base, nrow = 3L, ncol = vp1_codons)
   comp_nt_mat <- matrix(r_is_base & q_is_base, nrow = 3L, ncol = vp1_codons)
   int_gap_mat <- matrix(int_gap, nrow = 3L, ncol = vp1_codons)
+  any_gap_mat <- matrix(q_chr == "-", nrow = 3L, ncol = vp1_codons)
 
   comparable_codon <- colSums(comp_nt_mat) == 3L
   indel_codon <- colSums(int_gap_mat) > 0L
-  assessable_codon <- comparable_codon | indel_codon
+  iupac_codon <- !comparable_codon & !indel_codon & (colSums(any_gap_mat) == 0L) & (colSums(r_base_mat) == 3L)
 
-  syn_codon <- rep(FALSE, vp1_codons)
+  assessable_codon <- comparable_codon | indel_codon
+  syn_assessable_codon <- comparable_codon | indel_codon
+  syn_weight <- numeric(vp1_codons)
   nonsyn_sub_codon <- rep(FALSE, vp1_codons)
+  codon_nt_diffs <- as.integer(ifelse(indel_codon, 1L, colSums(comp_nt_mat & (q_cod_mat != r_cod_mat))))
+
   if (any(comparable_codon)) {
     idx_c <- which(comparable_codon)
     r_codons <- paste0(r_cod_mat[1L, idx_c], r_cod_mat[2L, idx_c], r_cod_mat[3L, idx_c])
@@ -401,17 +434,72 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query",
     if (any(differs)) {
       idx_d <- idx_c[differs]
       same_aa <- unname(.CODON_TABLE[q_codons[differs]]) == unname(.CODON_TABLE[r_codons[differs]])
-      syn_codon[idx_d[same_aa]] <- TRUE
+      syn_weight[idx_d[same_aa]] <- 1.0
       nonsyn_sub_codon[idx_d[!same_aa]] <- TRUE
+    }
+  }
+
+  if (any(iupac_codon)) {
+    for (k in which(iupac_codon)) {
+      rb <- r_cod_mat[, k]
+      qb <- q_cod_mat[, k]
+      rc <- paste0(rb, collapse = "")
+      ref_aa <- .CODON_TABLE[[rc]]
+      b1 <- .IUPAC_BASES[[qb[[1L]]]]
+      b2 <- .IUPAC_BASES[[qb[[2L]]]]
+      b3 <- .IUPAC_BASES[[qb[[3L]]]]
+      n1 <- length(b1); n2 <- length(b2); n3 <- length(b3)
+      alts <- paste0(
+        rep(b1, each = n2 * n3),
+        rep(rep(b2, each = n3), times = n1),
+        rep(b3, times = n1 * n2)
+      )
+      alt_aas <- unname(.CODON_TABLE[alts])
+      has_N <- any(qb == "N")
+      guaranteed_nt <- as.integer(!(rb[[1L]] %in% b1)) +
+        as.integer(!(rb[[2L]] %in% b2)) +
+        as.integer(!(rb[[3L]] %in% b3))
+
+      if (all(alt_aas == ref_aa)) {
+        # AA-unambiguous Sabin match: Y = 0 integer in nonsynonymous denominator
+        assessable_codon[[k]] <- TRUE
+        if (!(rc %in% alts)) {
+          # Strictly synonymous IUPAC substitution (e.g. CTA -> CTY)
+          syn_assessable_codon[[k]] <- TRUE
+          syn_weight[[k]] <- 1.0
+          codon_nt_diffs[[k]] <- guaranteed_nt
+        } else if (!has_N) {
+          # Non-N heterozygous ref/syn mixture (e.g. TTT -> TTY): uniform allele expectation (0.5 for 2-base)
+          syn_assessable_codon[[k]] <- TRUE
+          syn_weight[[k]] <- mean(alts != rc)
+          codon_nt_diffs[[k]] <- 0L
+        } else {
+          # True missingness N at 4-fold site (e.g. GCA -> GCN): assessable Y=0 for AA, dropped from d_s
+          syn_assessable_codon[[k]] <- FALSE
+          codon_nt_diffs[[k]] <- 0L
+        }
+      } else if (!(ref_aa %in% alt_aas)) {
+        # AA-unambiguous nonsynonymous substitution (e.g. GCT -> ACY): Y = 1 integer
+        assessable_codon[[k]] <- TRUE
+        nonsyn_sub_codon[[k]] <- TRUE
+        syn_assessable_codon[[k]] <- TRUE
+        codon_nt_diffs[[k]] <- guaranteed_nt
+      } else {
+        # Genuinely AA-ambiguous (e.g. het ref/nonsyn or N at pos 1/2): drop from both denominators
+        assessable_codon[[k]] <- FALSE
+        syn_assessable_codon[[k]] <- FALSE
+        codon_nt_diffs[[k]] <- 0L
+      }
     }
   }
   nonsyn_codon <- nonsyn_sub_codon | indel_codon
 
-  synonymous_codons <- as.integer(sum(syn_codon))
+  synonymous_codons <- as.numeric(sum(syn_weight))
   nonsynonymous_sub_codons <- as.integer(sum(nonsyn_sub_codon))
   comparable_codons <- as.integer(sum(comparable_codon))
   indel_codons <- as.integer(sum(indel_codon))
-  assessable_codons <- comparable_codons + indel_codons
+  assessable_codons <- as.integer(sum(assessable_codon))
+  syn_assessable_codons <- as.integer(sum(syn_assessable_codon))
   nonsynonymous_codons <- nonsynonymous_sub_codons + indel_codons
 
   gk_assessable_codons <- as.integer(sum(assessable_codon & is_gk_codon))
@@ -428,11 +516,10 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query",
   core_nonsynonymous_codons <- as.integer(sum(nonsyn_codon & is_core_codon))
   core_exposure <- if (core_total_codons > 0L) core_assessable_codons / core_total_codons else 0
 
-  # Per-codon nucleotide difference contributions (1 per deleted codon, 0..3 per
-  # comparable codon) so GPEI VDPV-threshold left-truncation uses exact nt counts.
-  codon_nt_sub_mat <- comp_nt_mat & (q_cod_mat != r_cod_mat)
-  codon_nt_diffs <- as.integer(ifelse(indel_codon, 1L, colSums(codon_nt_sub_mat)))
-  syn_nt_diffs <- as.integer(sum(codon_nt_diffs[syn_codon]))
+  # Per-codon guaranteed nucleotide difference contributions (1 per deleted codon,
+  # 0..3 per unambiguous or strictly resolved codon) so GPEI left-truncation uses
+  # exact integer nt counts.
+  syn_nt_diffs <- as.integer(sum(codon_nt_diffs[syn_weight >= 1.0]))
   gk_nt_diffs <- as.integer(sum(codon_nt_diffs[nonsyn_codon & is_gk_codon]))
   bg_nt_diffs <- as.integer(sum(codon_nt_diffs[nonsyn_codon & !is_gk_codon]))
   nag_nt_diffs <- as.integer(sum(codon_nt_diffs[nonsyn_codon & is_nag_bg_codon]))
@@ -443,19 +530,20 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query",
   nt_substitutions <- as.integer(sum(comparable_nt_mask & (q_chr != r_chr)))
 
   if (assessable_codons > 0L) {
-    codon_scale <- vp1_codons / assessable_codons
-    d_n <- nonsynonymous_codons * codon_scale
-    d_s <- synonymous_codons * codon_scale
+    d_n <- nonsynonymous_codons * (vp1_codons / assessable_codons)
     d_n_rate <- nonsynonymous_codons / assessable_codons
-    d_s_rate <- synonymous_codons / assessable_codons
-    d_total <- d_n + d_s
   } else {
     d_n <- NA_real_
-    d_s <- NA_real_
     d_n_rate <- NA_real_
-    d_s_rate <- NA_real_
-    d_total <- NA_real_
   }
+  if (syn_assessable_codons > 0L) {
+    d_s <- synonymous_codons * (vp1_codons / syn_assessable_codons)
+    d_s_rate <- synonymous_codons / syn_assessable_codons
+  } else {
+    d_s <- NA_real_
+    d_s_rate <- NA_real_
+  }
+  d_total <- if (!is.na(d_n) && !is.na(d_s)) d_n + d_s else NA_real_
 
   d_n_gk <- if (gk_total_codons == 0L) {
     0
@@ -503,6 +591,7 @@ codon_divergence_stats <- function(ref_nt, query_nt, label = "query",
     internal_del_nt = as.integer(internal_del_nt),
     has_frameshift = has_frameshift,
     assessable_codons = assessable_codons,
+    syn_assessable_codons = syn_assessable_codons,
     synonymous_codons = synonymous_codons,
     nonsynonymous_sub_codons = nonsynonymous_sub_codons,
     nonsynonymous_codons = nonsynonymous_codons,
@@ -771,4 +860,129 @@ detect_vp1_intertypic_recombinant_table <- function(query_seqs,
     vp1_recomb_seg_other_mm = oth_mm_v,
     vp1_recomb_residual_nt = resid_v
   )
+}
+
+# Purely descriptive empirical lineage-weighted per-codon nonsynonymous
+# substitution frequencies along POLIO_unified MSA coordinates (no per-site
+# survival model or shrinkage priors). Uses the same IUPAC Option 2 AA-resolution
+# rule as `codon_divergence_stats()`.
+summarize_vp1_codon_frequencies <- function(training_df,
+                                            gatekeeper_tier = "primary",
+                                            project_dir = getwd(),
+                                            data_dir = file.path("data", "curated"),
+                                            reference_dir = file.path("data", "reference")) {
+  df <- training_df |> filter(!is.na(y), !is.na(d_s))
+  if ("is_technical_replicate" %in% names(df)) {
+    df <- df |> filter(!is_technical_replicate)
+  }
+
+  gk_cat <- if (gatekeeper_tier == "none") NULL else read_vp1_gatekeeper_sites(project_dir, reference_dir)
+  msa_map <- validate_vp1_msa_codon_map(project_dir, data_dir, reference_dir)
+
+  extract_z_mat <- function(ref_nt, query_seqs) {
+    ref_nt <- chartr("U.", "T-", toupper(ref_nt))
+    vp1_nt <- nchar(ref_nt)
+    vp1_codons <- vp1_nt %/% 3L
+    r_chr <- split_chars(ref_nt)
+    r_cod_mat <- matrix(r_chr, nrow = 3L, ncol = vp1_codons)
+    r_cod <- paste0(r_cod_mat[1L, ], r_cod_mat[2L, ], r_cod_mat[3L, ])
+    r_aa <- unname(.CODON_TABLE[r_cod])
+    pos_idx <- seq_len(vp1_nt)
+
+    n <- length(query_seqs)
+    Z <- matrix(NA_integer_, nrow = n, ncol = vp1_codons)
+    for (i in seq_len(n)) {
+      q_nt <- chartr("U.", "T-", toupper(query_seqs[[i]]))
+      q_chr <- split_chars(q_nt)
+      q_mat <- q_chr != "-"
+      if (!any(q_mat)) next
+      mat_idx <- which(q_mat)
+      int_gap <- (pos_idx >= mat_idx[[1L]] & pos_idx <= mat_idx[[length(mat_idx)]]) & (q_chr == "-")
+      q_cod_mat <- matrix(q_chr, nrow = 3L, ncol = vp1_codons)
+      comp_cod <- colSums(matrix(q_chr %in% .UNAMBIGUOUS_BASES, nrow = 3L, ncol = vp1_codons)) == 3L
+      del_cod <- colSums(matrix(int_gap, nrow = 3L, ncol = vp1_codons)) > 0L
+      any_gap_cod <- colSums(matrix(q_chr == "-", nrow = 3L, ncol = vp1_codons)) > 0L
+      iupac_cod <- !comp_cod & !del_cod & !any_gap_cod
+
+      row_z <- rep(NA_integer_, vp1_codons)
+      if (any(comp_cod)) {
+        idx_c <- which(comp_cod)
+        q_cods <- paste0(q_cod_mat[1L, idx_c], q_cod_mat[2L, idx_c], q_cod_mat[3L, idx_c])
+        row_z[idx_c] <- as.integer(unname(.CODON_TABLE[q_cods]) != r_aa[idx_c])
+      }
+      if (any(iupac_cod)) {
+        for (k in which(iupac_cod)) {
+          qb <- q_cod_mat[, k]
+          b1 <- .IUPAC_BASES[[qb[[1L]]]]
+          b2 <- .IUPAC_BASES[[qb[[2L]]]]
+          b3 <- .IUPAC_BASES[[qb[[3L]]]]
+          n1 <- length(b1); n2 <- length(b2); n3 <- length(b3)
+          alts <- paste0(
+            rep(b1, each = n2 * n3),
+            rep(rep(b2, each = n3), times = n1),
+            rep(b3, times = n1 * n2)
+          )
+          alt_aas <- unname(.CODON_TABLE[alts])
+          if (all(alt_aas == r_aa[[k]])) {
+            row_z[[k]] <- 0L
+          } else if (!(r_aa[[k]] %in% alt_aas)) {
+            row_z[[k]] <- 1L
+          }
+        }
+      }
+      if (any(del_cod)) row_z[del_cod] <- 1L
+      Z[i, ] <- row_z
+    }
+    Z
+  }
+
+  map_dfr(c("PV1", "PV2", "PV3"), function(vt) {
+    sub <- df |> filter(as.character(virus_type) == vt)
+    if (nrow(sub) == 0L) return(tibble())
+    w <- if ("w_cluster_epoch" %in% names(sub)) as.numeric(sub$w_cluster_epoch) else rep(1, nrow(sub))
+    is_c <- as.integer(sub$y) == 1L
+    w_c <- w[is_c]; w_i <- w[!is_c]
+
+    seqs <- read_fasta_sequences(file.path(project_dir, data_dir, sprintf("%s_vp1.fasta.gz", vt)))
+    ref_nt <- unname(seqs[[unname(sabin_ref_accession[[vt]])]])
+    Z <- extract_z_mat(ref_nt, unname(seqs[sub$accession]))
+    L <- ncol(Z)
+
+    c_col <- paste0(tolower(vt), "_codon")
+    a_col <- paste0(tolower(vt), "_aa")
+    vt_map <- msa_map[!is.na(msa_map[[c_col]]), , drop = FALSE] |> arrange(.data[[c_col]])
+    stopifnot(nrow(vt_map) == L)
+
+    gk_idx <- vp1_gatekeeper_codons(
+      vt, tier = gatekeeper_tier, catalog = gk_cat,
+      project_dir = project_dir, reference_dir = reference_dir
+    )
+    comp_vec <- ifelse(seq_len(L) %in% gk_idx, "GK", ifelse(vt_map$is_nag, "N-Ag", "Core"))
+
+    c_grps <- unique(sub$lineage_group_id[is_c])
+    i_grps <- unique(sub$lineage_group_id[!is_c])
+
+    map_dfr(seq_len(L), function(j) {
+      zj <- Z[, j]
+      zc <- zj[is_c]; zi <- zj[!is_c]
+      ok_c <- !is.na(zc); ok_i <- !is.na(zi)
+      wf_c <- if (any(ok_c) && sum(w_c[ok_c]) > 0) sum(w_c[ok_c] * zc[ok_c]) / sum(w_c[ok_c]) else NA_real_
+      wf_i <- if (any(ok_i) && sum(w_i[ok_i]) > 0) sum(w_i[ok_i] * zi[ok_i]) / sum(w_i[ok_i]) else NA_real_
+      tibble(
+        virus_type = vt,
+        msa_codon = vt_map$msa_codon[[j]],
+        vp1_codon = j,
+        ref_aa = vt_map[[a_col]][[j]],
+        structural_region = vt_map$structural_region[[j]],
+        compartment = comp_vec[[j]],
+        n_c_lin_mut = length(unique(sub$lineage_group_id[is_c & !is.na(zj) & zj == 1L])),
+        n_c_lin_tot = length(c_grps),
+        n_i_lin_mut = length(unique(sub$lineage_group_id[!is_c & !is.na(zj) & zj == 1L])),
+        n_i_lin_tot = length(i_grps),
+        wfreq_c = wf_c,
+        wfreq_i = wf_i,
+        wfreq_diff_c_minus_i = wf_c - wf_i
+      )
+    })
+  })
 }

@@ -96,17 +96,21 @@ expected_keys <- c(
   "cluster_summary", "training_scores", "loco_overall", "loco_ds_binned",
   "loco_per_episode", "loco_cvdpv_n", "loco_amish_spillover",
   "chronological_holdout", "ood_env_vdpv", "extrapolation_audit",
-  "sabin_like_validation", "site_discovery", "prior_scenarios",
+  "sabin_like_validation", "codon_frequencies", "prior_scenarios",
   "two_channel_params", "color_map", "classifier_color_map",
   "source_manifest"
 )
 stopifnot(
   all(expected_keys %in% names(art)),
-  identical(art$schema_version, "v2.1"),
+  identical(art$schema_version, "v2.2"),
   identical(art$primary_model_name, "two_channel_core_nag"),
   identical(art$gatekeeper_tier, "primary"),
   identical(art$grouping_source, "curated:vdpv_lineage_group"),
   art$primary_model$convergence == 0L,
+  setequal(
+    unique(art$loco_overall$model),
+    c("two_channel_core_nag", "single_channel_bg_saturating", "logistic_two_channel", "hgam_reml_two_channel")
+  ),
   all(c("llr", "llr_se", "llr_core", "llr_nag", "p_balanced", "cVDPVness",
         "support_flag", "loco_llr", "loco_p_balanced",
         "core_deleterious_load_proxy") %in% names(tr)),
@@ -114,9 +118,9 @@ stopifnot(
   all(c("gpei_2016_2024_pv1", "gpei_2016_2024_pv2", "gpei_2016_2024_pv3") %in% art$prior_scenarios$scenario)
 )
 
-# Verify PV3 is un-inverted out-of-episode under primary model & site discovery surfaces N-Ag3a
+# Verify PV3 is un-inverted out-of-episode under primary model & empirical alignment shows N-Ag3a enrichment
 pv3_row <- art$loco_overall |> filter(model == "two_channel_core_nag", scope == "PV3")
-pv3_nag3a <- art$site_discovery$sites |>
+pv3_nag3a <- art$codon_frequencies |>
   filter(virus_type == "PV3", vp1_codon %in% c(287L, 288L, 290L))
 stopifnot(
   nrow(pv3_row) == 1L,
@@ -124,7 +128,8 @@ stopifnot(
   pv3_row$cal_slope_episode > 0.50,
   nrow(pv3_nag3a) == 3L,
   all(pv3_nag3a$structural_region == "N-Ag3a"),
-  all(pv3_nag3a$gamma_c_vs_i > 0.40)
+  all(pv3_nag3a$n_c_lin_mut >= 2L),
+  all(pv3_nag3a$wfreq_diff_c_minus_i > 0.20)
 )
 
 # Canonical Sabin-parent wild strains must remain wild and marked out_of_scope_wild
@@ -205,16 +210,17 @@ vdpv_lin_path <- file.path("analyses", "vdpv-classification", "vdpv_lineage_clas
 stopifnot(file.exists(vdpv_lin_path))
 vlin <- readr::read_csv(vdpv_lin_path, show_col_types = FALSE)
 canon_vlin <- vlin |> filter(!is_unresolved_anomaly)
-chronic_6 <- c("PV2-EST-2008-1", "PV2-SVK-2003-1", "PV3-FIN-2009-1",
-               "PV2-ISR-1998-1", "PV2-FIN-2008-1", "PV3-EST-2002-1")
+chronic_strong_5 <- c("PV2-EST-2008-1", "PV2-SVK-2003-1", "PV3-FIN-2009-1",
+                      "PV2-ISR-1998-1", "PV2-FIN-2008-1")
 stopifnot(
   nrow(canon_vlin) == 213L,
   sum(vlin$is_unresolved_anomaly) == 1L,
   sum(canon_vlin$is_vp1_capsid_recombinant) == 24L,
   sum(canon_vlin$is_vp1_capsid_recombinant & canon_vlin$virus_type == "PV3") == 23L,
-  all(canon_vlin$attribution_tier[canon_vlin$lineage_group_id %in% chronic_6] == "Strong iVDPV-like (≥10:1)"),
+  all(canon_vlin$attribution_tier[canon_vlin$lineage_group_id %in% chronic_strong_5] == "Strong iVDPV-like (≥10:1)"),
+  canon_vlin$median_p_balanced[canon_vlin$lineage_group_id == "PV3-EST-2002-1"] < 0.15,
   canon_vlin$median_p_balanced[canon_vlin$lineage_group_id == "PV2-PER-1983-1"] > 0.90,
   canon_vlin$median_p_balanced[canon_vlin$lineage_group_id == "PV3-RUS-2014-1"] > 0.70
 )
 
-cat("All classifier pipeline, curated-artifact, codon-divergence, site-discovery, recombinant-QC, VDPV-lineage, and parity tests PASSED.\n")
+cat("All v2.2 classifier pipeline, curated-artifact, codon-divergence, codon-frequency, recombinant-QC, VDPV-lineage, and parity tests PASSED.\n")
