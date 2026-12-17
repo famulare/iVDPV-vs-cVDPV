@@ -73,28 +73,41 @@ default_gpei_prior_scenarios <- function() {
   )
 }
 
-# --- 2. Core Deleterious-Load Mechanistic Proxy ------------------------------
+# --- 2. Excess VP1 Core AA & Illustrative Wong et al. (2023) Scaling ---------
 #
-# Replaces legacy hardcoded `abs(d_n - 3)` with a serotype-calibrated proxy tied
-# directly to Wong, Gauld, & Famulare (2023) (vead044 Supplemental Table 5):
-#   s_inf,nonsyn,del = -0.05  ->  relative_infectivity = 0.95^(scale * excess_del)
-# where excess deleterious load is measured on NON-GATEKEEPER VP1 sites (`d_n_bg`)
-# relative to the fitted cVDPV steady-state equilibrium load n_eq(serotype).
+# Primary observed quantity: excess VP1 Core amino-acid differences above the
+# circulating model mean at full exposure for the isolate's serotype and d_s:
+#   excess_dn_core = max(d_n_core - mu_C_core(d_s, serotype), 0)
 #
-# IMPORTANT: Explicitly named `core_deleterious_load_proxy` because this is a
-# mechanistic sequence proxy, NOT an empirically estimated transmission outcome.
+# Illustrative infectivity-scaling exercise motivated by Wong, Gauld, & Famulare
+# (2023, Virus Evolution 9(2):vead044, Eq. 8 & Supplemental Table 5), where each
+# modeled genome-wide deleterious nonsynonymous substitution reduces Sabin-2
+# infectivity by s_inf,del = -0.05 (config.py: -0.04918589; genome size 7,440 nt;
+# printed Eq. S1 VP1 projection: 903/7,400). Because VP1 sequence data alone do
+# not identify which excess Core differences are deleterious or how load scales
+# outside VP1, we compute three explicit illustrative assumptions alongside raw
+# `excess_dn_core`:
+#   1. VP1-only lower bound (scale = 1.0): `core_deleterious_load_proxy_vp1`
+#   2. Serotype-exact P1 capsid scaling (L_P1 / L_VP1 = 2643/906, 2637/903,
+#      2634/900 ~= 2.92): `core_deleterious_load_proxy`
+#   3. Full-genome proportional scaling (7440 / L_VP1 ~= 8.24, inverse of
+#      Wong et al. config.py 903/7440): `core_deleterious_load_proxy_genome`
 
 compute_core_deleterious_load_proxy <- function(df, model_fit,
                                                 s_inf_del = -0.05,
-                                                vp1_to_genome_scale = 2200 / 900) {
+                                                genome_nt = polio_genome_nt_wong) {
   p <- model_fit$params
   vt <- as.character(df$virus_type)
   base <- 1 + s_inf_del
+  vp1_len <- unname(vp1_nt_length[vt])
+  p1_len <- unname(p1_nt_length[vt])
+  scale_p1 <- p1_len / vp1_len
+  scale_genome <- as.numeric(genome_nt) / vp1_len
 
   if (identical(p$trajectory_form, "unified_saturating_two_channel")) {
-    # Measure excess deleterious load strictly on the structural Core compartment
-    # (d_n_core above mu_C_core(d_s, serotype)) so antigenic-loop escape in N-Ag
-    # is never miscounted as deleterious load.
+    # Measure excess Core differences strictly on the residual Core compartment
+    # (d_n_core above mu_C_core(d_s, serotype)) so antigenic-loop substitutions
+    # in N-Ag are excluded.
     means <- compute_two_channel_expected_counts(
       p, df$d_s, vt, rep(1.0, nrow(df)), rep(1.0, nrow(df)),
       ds_buffer = model_fit$ds_buffer
@@ -102,26 +115,28 @@ compute_core_deleterious_load_proxy <- function(df, model_fit,
     dn_core_use <- if ("d_n_core" %in% names(df)) as.numeric(df$d_n_core) else as.numeric(df$d_n_bg)
     excess_core <- pmax(dn_core_use - means$mu_c_core, 0)
     excess_bg <- pmax(as.numeric(df$d_n_bg) - means$mu_c_bg, 0)
-    raw_proxy <- base^(vp1_to_genome_scale * excess_core)
     return(tibble(
       mu_c_core_expected = means$mu_c_core,
       mu_c_nag_expected = means$mu_c_nag,
       mu_c_bg_expected = means$mu_c_bg,
       excess_dn_core = excess_core,
       excess_dn_bg = excess_bg,
-      core_deleterious_load_proxy = raw_proxy
+      core_deleterious_load_proxy_vp1 = base^(excess_core),
+      core_deleterious_load_proxy = base^(scale_p1 * excess_core),
+      core_deleterious_load_proxy_genome = base^(scale_genome * excess_core)
     ))
   }
 
-  # 1-channel fallback (unified_saturating or linear)
+  # 1-channel fallback (`single_channel_bg_saturating`)
   means <- compute_single_channel_expected_counts(p, df$d_s, vt, rep(1.0, nrow(df)), ds_buffer = model_fit$ds_buffer)
   mu_c_expected <- means$mu_c
   excess_bg <- pmax(as.numeric(df$d_n_bg) - mu_c_expected, 0)
-  raw_proxy <- base^(vp1_to_genome_scale * excess_bg)
   tibble(
     mu_c_bg_expected = mu_c_expected,
     excess_dn_bg = excess_bg,
-    core_deleterious_load_proxy = raw_proxy
+    core_deleterious_load_proxy_vp1 = base^(excess_bg),
+    core_deleterious_load_proxy = base^(scale_p1 * excess_bg),
+    core_deleterious_load_proxy_genome = base^(scale_genome * excess_bg)
   )
 }
 
@@ -876,30 +891,112 @@ plot_cvdpv_score_by_class <- function(meta_scored, color_map, out_path = NULL) {
 }
 
 plot_core_deleterious_load_proxy <- function(meta_scored, color_map, out_path = NULL) {
+  # Align strictly with active deduplicated populations (no duplicate labeled rows;
+  # labeled lineages kept visibly distinct from unclassified VDPVs and controls).
+  is_rep <- if ("is_technical_replicate" %in% names(meta_scored)) {
+    tidyr::replace_na(as.logical(meta_scored$is_technical_replicate), FALSE)
+  } else {
+    rep(FALSE, nrow(meta_scored))
+  }
   proj_classes <- c("Sabin-like", "nOPV", "nOPV-L", "VDPV", "VDPV-n", "iVDPV", "cVDPV", "cVDPV-n")
   df <- meta_scored |>
-    filter(as.character(poliovirus_classification) %in% proj_classes, !is.na(core_deleterious_load_proxy)) |>
-    mutate(poliovirus_classification = factor(as.character(poliovirus_classification), levels = proj_classes))
+    mutate(.is_rep = is_rep) |>
+    filter(
+      !.is_rep,
+      as.character(poliovirus_classification) %in% proj_classes,
+      !is.na(excess_dn_core),
+      !is.na(core_deleterious_load_proxy)
+    ) |>
+    mutate(
+      poliovirus_classification = factor(as.character(poliovirus_classification), levels = proj_classes),
+      virus_type = factor(as.character(virus_type), levels = c("PV1", "PV2", "PV3"))
+    )
 
-  p1 <- ggplot(df, aes(x = poliovirus_classification, y = core_deleterious_load_proxy, color = poliovirus_classification)) +
-    geom_jitter(width = 0.26, height = 0, alpha = 0.30, size = 1.1) +
+  n_labeled <- sum(as.character(df$poliovirus_classification) %in% c("iVDPV", "cVDPV", "cVDPV-n"))
+  n_unclass <- sum(as.character(df$poliovirus_classification) %in% c("VDPV", "VDPV-n"))
+
+  # Panel A: Observed raw excess VP1 Core amino-acid differences (zero scaling assumptions)
+  p1 <- ggplot(df, aes(x = poliovirus_classification, y = excess_dn_core, color = poliovirus_classification)) +
+    geom_jitter(width = 0.25, height = 0, alpha = 0.28, size = 1.0) +
     geom_boxplot(outlier.shape = NA, fill = NA, color = "#222222", width = 0.45, linewidth = 0.45) +
     facet_grid(. ~ virus_type) +
     scale_color_manual(values = color_map, guide = "none") +
-    coord_cartesian(ylim = c(0, 1.03)) +
     labs(
       x = NULL,
-      y = "core_deleterious_load_proxy",
-      title = "Mechanistic deleterious-load infectivity proxy (Wong, Gauld, & Famulare 2023)",
-      subtitle = "0.95^((2200/900) * max(d_n_core - mu_C_core(d_s, serotype), 0)) — sequence-based mechanistic proxy, NOT an empirically fitted transmission rate"
+      y = "Excess VP1 Core AA differences\nmax(d_n_core - mu_C_core, 0)",
+      title = "A. Observed excess VP1 Core amino-acid differences above the circulating mean (deduplicated active isolates)",
+      subtitle = sprintf(
+        "Deduplicated active labeled isolates (n = %s), scored non-recombinant unclassified VDPV/VDPV-n (n = %s), and Sabin-like/nOPV controls",
+        format(n_labeled, big.mark = ","), format(n_unclass, big.mark = ",")
+      )
     ) +
     theme_bw() +
     theme(axis.text.x = element_text(angle = 35, hjust = 1))
 
+  # Panel B: Illustrative infectivity-scaling exercise anchored to Wong et al. (2023)
+  # Shows sensitivity across VP1-only (scale = 1), P1 capsid (2637/903 = 2.92),
+  # and full Sabin-2 genome scaling (7440/903 = 8.24, inverse of Wong config.py 903/7440).
+  exc_grid <- seq(0, 18, by = 0.25)
+  scale_tbl <- tibble(
+    scaling = factor(
+      c(
+        "VP1-only lower bound (scale = 1.0)",
+        "P1 capsid proportional (2,637 / 903 = 2.92)",
+        "Full genome proportional (7,440 / 903 = 8.24; Wong et al.)"
+      ),
+      levels = c(
+        "VP1-only lower bound (scale = 1.0)",
+        "P1 capsid proportional (2,637 / 903 = 2.92)",
+        "Full genome proportional (7,440 / 903 = 8.24; Wong et al.)"
+      )
+    ),
+    gamma = c(1.0, 2637 / 903, 7440 / 903)
+  )
+  curve_df <- expand_grid(excess = exc_grid, scale_tbl) |>
+    mutate(rel_inf = 0.95^(gamma * excess))
+
+  # Empirical active-labeled reference landmarks (strictly from the 1,914 labeled set)
+  lab_df <- df |> filter(as.character(poliovirus_classification) %in% c("cVDPV", "cVDPV-n", "iVDPV"))
+  lm_c_p90 <- quantile(lab_df$excess_dn_core[lab_df$poliovirus_classification %in% c("cVDPV", "cVDPV-n")], 0.90)
+  lm_i1_p90 <- quantile(lab_df$excess_dn_core[lab_df$poliovirus_classification == "iVDPV" & lab_df$virus_type == "PV1"], 0.90)
+  lm_i2_p90 <- quantile(lab_df$excess_dn_core[lab_df$poliovirus_classification == "iVDPV" & lab_df$virus_type == "PV2"], 0.90)
+  lm_uk_max <- max(lab_df$excess_dn_core[lab_df$poliovirus_classification == "iVDPV" & lab_df$virus_type == "PV2"])
+  landmarks <- tibble(
+    x = c(lm_c_p90, lm_i1_p90, lm_i2_p90, lm_uk_max),
+    lbl = c(
+      sprintf("cVDPV 90th pct\n(%.1f AA)", lm_c_p90),
+      sprintf("iVDPV1 90th pct\n(%.1f AA)", lm_i1_p90),
+      sprintf("iVDPV2 90th pct\n(%.1f AA)", lm_i2_p90),
+      sprintf("UK patient (Dunn et al.)\nmax (%.1f AA)", lm_uk_max)
+    ),
+    y_lbl = c(1.02, 0.80, 0.65, 0.50)
+  )
+
+  p2 <- ggplot(curve_df, aes(x = excess, y = rel_inf, color = scaling, linetype = scaling)) +
+    geom_vline(data = landmarks, aes(xintercept = x), linetype = "dotted", color = "#666666", linewidth = 0.45) +
+    geom_line(linewidth = 1.05) +
+    geom_text(
+      data = landmarks,
+      aes(x = x + 0.25, y = y_lbl, label = lbl),
+      inherit.aes = FALSE, hjust = 0, size = 2.9, color = "#333333", lineheight = 0.95
+    ) +
+    scale_color_manual(values = c("#1b9e77", "#3b82f6", "#b91c1c"), name = "Extrapolation assumption") +
+    scale_linetype_manual(values = c("dashed", "solid", "dotdash"), name = "Extrapolation assumption") +
+    coord_cartesian(xlim = c(0, 19.8), ylim = c(0, 1.08)) +
+    labs(
+      x = "Observed excess VP1 Core amino-acid differences above circulating mean",
+      y = "Illustrative relative infectivity\n0.95^(scale * excess_dn_core)",
+      title = "B. Illustrative infectivity-scaling exercise using Wong, Gauld, & Famulare (2023) s_inf,del = -0.05",
+      subtitle = "Sensitivity across VP1-only, P1 capsid (2,637/903), and full Sabin-2 genome (7,440/903) assumptions; uncalibrated modeling exercise, not a measured transmission rate"
+    ) +
+    theme_bw() +
+    theme(legend.position = "bottom")
+
+  combined <- p1 / p2 + plot_layout(heights = c(1.15, 1.05))
   if (!is.null(out_path)) {
-    ggsave(out_path, p1, width = 13.0, height = 4.4, units = "in")
+    ggsave(out_path, combined, width = 13.0, height = 8.4, units = "in")
   }
-  p1
+  combined
 }
 
 plot_prior_sensitivity_curves <- function(prior_tbl, out_path = NULL) {

@@ -306,8 +306,8 @@ sites_df <- art$codon_frequencies |>
     ),
     raw_lbl = case_when(
       virus_type == "PV3" & vp1_codon == 290L ~ sprintf("D290\n(%d/%d cVDPV3)", n_c_lin_mut, n_c_lin_tot),
-      virus_type == "PV3" & vp1_codon == 287L ~ sprintf("N287/288\n(%d/%d vs %d/%d)", n_c_lin_mut, n_c_lin_tot, n_i_lin_mut, n_i_lin_tot),
-      virus_type == "PV3" & vp1_codon == 105L ~ sprintf("M105\n(%d/%d cVDPV3)", n_c_lin_mut, n_c_lin_tot),
+      virus_type == "PV3" & vp1_codon == 287L ~ sprintf("N287/288\n(%d/%d vs 0–1/%d)", n_c_lin_mut, n_c_lin_tot, n_i_lin_tot),
+      virus_type == "PV3" & vp1_codon == 105L ~ sprintf("M105\n(%d/%d vs %d/%d)", n_c_lin_mut, n_c_lin_tot, n_i_lin_mut, n_i_lin_tot),
       virus_type == "PV1" & vp1_codon == 295L ~ "S295",
       virus_type == "PV2" & vp1_codon == 294L ~ "P294",
       diff_pct <= -25 & n_i_lin_mut >= 2L ~ paste0(ref_aa, vp1_codon),

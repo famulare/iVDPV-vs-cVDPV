@@ -1,284 +1,351 @@
-# Supplementary Methods Pre-Run (v2.2)
+# Supplementary Methods (v2.2)
 
-**Status:** Technical pre-run for author review, aligned 1:1 to Main Methods `§2.1–§2.6` → `Text S1–S6` plus standalone Supplement module `Text S7` (backing Main Discussion Block 2), and locked to the pruned v2.2 codebase (`enterovirus-genbank-curated` Release `5.5.0`, commit `04d159b`). All numerical summaries reflect the v2.2 pipeline with IUPAC Option-2 + uniform allele-mixture $d_s$ counting and the scoped 4-model comparator table; counts will be refreshed from the latest curated release at manuscript drafting.
+What can a single VP1 nucleotide sequence tell surveillance teams about whether a newly detected vaccine-derived poliovirus arose from community circulation (circulating vaccine-derived poliovirus, cVDPV; class $C$) or prolonged replication in a person with primary immunodeficiency (immunodeficiency-associated vaccine-derived poliovirus, iVDPV; class $I$), once its serotype and synonymous divergence from the Sabin vaccine reference are already known?
 
----
-
-## Text S1. Curated VP1 Corpus, Inclusion Filters, and Lineage Grouping *(← Main §2.1)*
-
-### S1.1 Source Extraction and Sequence Quality Control
-All VP1 nucleotide sequences and curated epidemiology-first metadata were extracted from `enterovirus-genbank-curated` (Release `5.5.0`, commit `04d159b`, schema `2.4.1`; SHA-256 provenance recorded in `data/curated/source_manifest.json`). Canonical Sabin references (`AY184219` [PV1, `906` nt / `302` codons], `AY184220` [PV2, `903` nt / `301` codons], `AY184221` [PV3, `900` nt / `300` codons]) anchor codon-level alignments in `data/curated/PV{1,2,3}_vp1.fasta.gz`.
-
-Records were retained if they satisfied all inclusion criteria:
-1. Serotype in `{PV1, PV2, PV3}` with `curation_status == "vouched"`.
-2. `engineered_or_construct == FALSE` and `is_sabin_reference == FALSE`.
-3. Canonical `poliovirus_classification` in `{Sabin-like, nOPV, nOPV-L, VDPV, VDPV-n, iVDPV, cVDPV, cVDPV-n, wild}`.
-4. VP1 coverage fraction `vp1_coverage_frac >= 0.95` with zero frameshift indels (`vp1_has_frameshift == FALSE`) and zero internal stop codons (`vp1_has_internal_stop == FALSE`).
-
-Wild polioviruses (`wild`) were retained in the reference table for completeness but strictly excluded from training and clock-based scoring (`support_flag = "out_of_scope_wild"`), because 60+ years of neutral drift and epistatic landscape reconfiguration invalidate Sabin-anchored divergence coordinates.
-
-### S1.2 Canonical Lineage Grouping and Collision-Safe Replicate Deduplication
-Training sequences (`cVDPV` and `cVDPV-n` coded $y_i = 1$; `iVDPV` coded $y_i = 0$) and unclassified sequences (`VDPV`, `VDPV-n`) were grouped by canonical outbreak or chronic-shedding lineage (`vdpv_lineage_group`). Within each `(virus_type, classifier_class, lineage_group_id)` unit, confirmed technical re-sequencing twins (`specimen_replicate_group` prefixes `REP-*`, `TECH-*`, and `ISO-*` pairs within $\le 2$ nt) were deduplicated deterministically (keeping the record with highest `vp1_acgt_nt`, earliest collection date, and lexicographically first accession).
-
-Corpus accounting (Release `5.5.0`):
-- **Labeled training corpus:** `1,967` records → `53` technical duplicates removed → **`1,914` active isolates across `103` distinct curated lineages** (`104` lineage–class units because the USA 2005 Amish spillover `PV1-USA-2005-1` contains both `iVDPV` and `cVDPV` isolates sharing an identical VP1 pair [`EF682343`/`EF682352`] and is held out as a single unit during cross-validation):
-  - `PV1`: `10` cVDPV (`n = 262`), `8` iVDPV (`n = 55`).
-  - `PV2`: `59` cVDPV (`n = 1,377`, including `4` nOPV2-derived `cVDPV-n` emergences, `n = 25`), `15` iVDPV (`n = 96`).
-  - `PV3`: `4` cVDPV (`n = 53`), `8` iVDPV (`n = 71`).
-  - `20` epidemiologically linked isolates fall below the GPEI nucleotide VDPV cutoff and enter training uncensored (`Text S3.3`).
-- **External `Sabin-like` control set:** `3,394` complete-VP1 sequences (`3,382` with $d_s \le 5.5$ in the early-trajectory validation).
-- **Historically unclassified `VDPV` / `VDPV-n` corpus:** `375` records (`373` `VDPV`, `2` `VDPV-n`) → `14` technical duplicates deduplicated and `1` upstream unresolved record (`KX162715`) held out → **`360` active isolates across `213` curated lineages** (`24` lineages / `25` isolates excluded by intra-VP1 recombinant QC; `189` lineages / `335` isolates scored).
+The sections below expand Main Methods §2.1–§2.6 one-to-one into Texts S1–S6 and document the excess Core divergence and illustrative infectivity-scaling analysis backing Main Discussion Block 2 in Text S7.
 
 ---
 
-## Text S2. Codon Divergence, IUPAC Handling, VP1 Partition, and Intra-VP1 Recombinant Screen *(← Main §2.2)*
+## Text S1. Curated VP1 Corpus, Inclusion Criteria, and Lineage Grouping *(← Main §2.1)*
 
-### S2.1 Codon-Level Divergence and IUPAC Ambiguity Resolution
-For each query sequence $q$ aligned to its homotypic Sabin reference $r$ of length $L_s$ codons ($L_{\text{PV1}} = 302$, $L_{\text{PV2}} = 301$, $L_{\text{PV3}} = 300$), leading and trailing gap runs outside the query's covered span $[s_{\text{start}}, s_{\text{end}}]$ are treated as missing coverage rather than deletions. Any internal in-frame codon deletion (`---` inside $[s_{\text{start}}, s_{\text{end}}]$) counts as $+1$ assessable nonsynonymous codon change and $+1$ guaranteed nucleotide difference (`indel_codons`).
+### S1.1 Extraction, Analytic Eligibility, and Reference Labels
+Sequence records and curated metadata were extracted from `enterovirus-genbank-curated` (Release 5.5.0, commit `04d159b`, schema 2.4.1; minimum one VP1 nucleotide at extraction; SHA-256 provenance recorded in `data/curated/source_manifest.json`). Homotypic Sabin reference VP1 sequences (`AY184219` [PV1, 906 nt / 302 codons], `AY184220` [PV2, 903 nt / 301 codons], `AY184221` [PV3, 900 nt / 300 codons]) anchor the codon-aligned FASTAs in `data/curated/PV{1,2,3}_vp1.fasta.gz`.
 
-Because uncloned Sanger consensus sequences from prolonged intrahost infections frequently contain heterozygous 3rd-position IUPAC peaks (e.g., `TTY` vs. Sabin `TTT`, both encoding Phe), dropping every IUPAC-bearing codon as missing completely at random artificially shrinks nonsynonymous exposures and underestimates synonymous age $d_s$. We therefore resolve non-gap IUPAC codons via **Option-2 amino-acid resolution with exact integer nonsynonymous counts ($Y \in \{0, 1\}$) and uniform allele-mixture expectation for continuous $d_s$** (`utils/R/common.R::codon_divergence_stats`):
+Records entered analytic tables if they met all eligibility criteria (`utils/R/validation.R::load_curated_vp1_metadata`):
+1. Serotype in {PV1, PV2, PV3} with release curation status `curation_status == "vouched"`.
+2. Non-construct (`engineered_or_construct == FALSE`) and non-reference (`is_sabin_reference == FALSE`).
+3. Canonical `poliovirus_classification` in {`Sabin-like`, `nOPV`, `nOPV-L`, `VDPV`, `VDPV-n`, `iVDPV`, `cVDPV`, `cVDPV-n`, `wild`}.
+4. Aligned VP1 coverage `vp1_coverage_frac >= 0.95`, zero frameshift indels (`vp1_has_frameshift == FALSE`), and zero internal stop codons (`vp1_has_internal_stop == FALSE`). Because `vp1_coverage_frac` can lie between 0.95 and 1.00 (e.g., 200 of 3,394 `Sabin-like` controls have coverage below 100%), we describe retained records as meeting the ≥95% VP1 coverage criterion rather than strictly complete VP1s.
 
-Let $\mathcal{A}_k \subseteq \{\text{A,C,G,T}\}^3$ be the set of codons obtained by expanding IUPAC codes in query codon $q_k$, let $\mathcal{AA}_k = \{\text{AA}(c) : c \in \mathcal{A}_k\}$ be their translated amino acids, and let $r_k$ and $\text{aa}_k = \text{AA}(r_k)$ denote the Sabin reference codon and amino acid:
+Wild polioviruses (`wild`) remain in the reference metadata table for downstream work but are excluded from training and clock-based scoring (`support_flag = "out_of_scope_wild"`), because a Sabin-anchored divergence clock presupposes vaccine descent.
 
-1. **Unambiguous A/C/G/T codon ($|\mathcal{A}_k| = 1$):** Assessable in both channels. Counts as $Y_k = 1$ if $\text{AA}(q_k) \ne \text{aa}_k$, else $Y_k = 0$ with synonymous weight $s_k = \mathbb{I}(q_k \ne r_k)$.
-2. **AA-unambiguous Sabin match ($\mathcal{AA}_k = \{\text{aa}_k\}$):** Kept in the nonsynonymous assessable denominator with strict integer $Y_k = 0$:
-   - *Strictly synonymous IUPAC substitution* ($r_k \notin \mathcal{A}_k$, e.g., `CTA` → `CTY`): assessable for $d_s$ with $s_k = 1.0$ and guaranteed integer nucleotide difference $n^{\text{guar}}_k = \sum_{p=1}^3 \mathbb{I}(r_{k,p} \notin \text{IUPAC}(q_{k,p})) \ge 1$.
-   - *Non-`N` heterozygous reference/synonymous mixture* ($r_k \in \mathcal{A}_k$, no `N` in $q_k$, e.g., `TTT` → `TTY`): assessable for $d_s$ with uniform allele-mixture expectation $s_k = \frac{1}{|\mathcal{A}_k|}\sum_{c \in \mathcal{A}_k} \mathbb{I}(c \ne r_k)$ (`0.5` for 2-base `R/Y/S/W/K/M`; `2/3` for 3-base `B/D/H/V`) and $n^{\text{guar}}_k = 0$.
-   - *4-fold 3rd-position sequencing dropout `N`* ($r_k \in \mathcal{A}_k$ with `N` in $q_k$, e.g., `GCA` → `GCN`): retained in the nonsynonymous denominator ($Y_k = 0$) but dropped from the synonymous denominator (`syn_assessable_codons`).
-3. **AA-unambiguous nonsynonymous change ($\text{aa}_k \notin \mathcal{AA}_k$, e.g., `GCT` → `ACY`):** Assessable in both channels with strict integer $Y_k = 1$, $s_k = 0$, and $n^{\text{guar}}_k \ge 1$.
-4. **Genuinely AA-ambiguous codon ($\text{aa}_k \in \mathcal{AA}_k$ and $|\mathcal{AA}_k| > 1$, e.g., `GCT` → `RCT`, or `N` at pos 1/2):** Dropped from both nonsynonymous and synonymous denominators.
+Reference class labels and curated lineage groupings (`vdpv_lineage_group`) in Release 5.5.0 are synthesized from published epidemiological investigations, GenBank depositor records, and phylogenetic curation rather than being wholly independent of sequence data. Across the 1,914 active labeled records, 1,658 final labels derive from curated ledger decisions and 256 from explicit record text (244 refinements and 12 depositor attestations overriding a divergence-band `Sabin-like` call). The `vouched` status reflects the curated release ledger; 164 active labeled records carry NCBI's `UNVERIFIED` annotation flag (including all 34 records from a longitudinal China PV3 patient series), which reflects sequence or annotation verification status at deposition and does not establish an incorrect sequence or epidemiological label, so no extra exclusion is applied.
 
-With $A_{\text{syn}}$ denoting `syn_assessable_codons` and $A_{\text{ch}}$ denoting AA-assessable codons in structural compartment $\text{ch} \in \{\text{GK}, \text{N-Ag}, \text{Core}\}$ of total length $L_{s,\text{ch}}$, continuous synonymous divergence and compartment exposures are:
+### S1.2 Replicate Deduplication and Lineage Accounting
+Within each input table, confirmed technical re-sequencing twins sharing a curated `specimen_replicate_group` identifier (`REP-*` and `TECH-*` groups collapsed directly; `ISO-*` records compared against retained representatives within ≤2 nt) are deduplicated deterministically (`utils/R/validation.R::deduplicate_technical_replicates`). Representative priority is determined by (i) sequence scope (`complete_genome` ahead of partial scopes), (ii) higher unambiguous VP1 base count (`vp1_acgt_nt`), and (iii) lexicographically first accession; collection date plays no role in tie-breaking. No repeated replicate key spans distinct lineage–class units in Release 5.5.0.
+
+Corpus totals for Release 5.5.0:
+- **Labeled training corpus:** 1,967 records meeting the ≥95% VP1 coverage criterion minus 53 technical duplicates yield **1,914 active labeled isolates** (`cVDPV` and `cVDPV-n` coded $y_i = 1$; `iVDPV` coded $y_i = 0$):
+  - PV1: 262 cVDPV across 10 lineages; 55 iVDPV across 8 lineages.
+  - PV2: 1,377 cVDPV across 59 lineages (including 25 nOPV2-derived `cVDPV-n` isolates across 4 lineages); 96 iVDPV across 15 lineages.
+  - PV3: 53 cVDPV across 4 lineages; 71 iVDPV across 8 lineages.
+- **Lineage holdout units vs. weighting units:** The 1,914 active isolates span **103 distinct curated lineages** and **104 lineage–class units**. The unit count exceeds the lineage count by one because the Minnesota 2005 mixed-label lineage (`PV1-USA-2005-1`; Alexander et al. 2009) contains both cVDPV (4 isolates) and iVDPV (13 isolates) records, including an identical VP1 pair carrying opposite labels (`EF682343` and `EF682352`). Each distinct lineage serves as the cross-validation holdout unit (so both classes of `PV1-USA-2005-1` are held out together), whereas each lineage–class subset serves as a weighting unit in fitting and episode-level evaluation.
+- **External `Sabin-like` control set:** 3,394 records meeting the ≥95% coverage criterion (3,382 with $d_{\text{syn}} \le 5.5$ in the early-trajectory diagnostic).
+- **Historically unclassified `VDPV` / `VDPV-n` corpus:** 375 records (373 `VDPV`, 2 `VDPV-n`) minus 14 technical duplicates and 1 upstream unresolved record (`KX162715`) yield **360 active isolates across 213 curated lineages** (24 lineages / 25 isolates excluded by the intra-VP1 recombinant screen; 189 lineages / 335 isolates scored).
+
+---
+
+## Text S2. Codon Divergence, Ambiguity Conventions, VP1 Partition, and Intra-VP1 Recombinant Screen *(← Main §2.2)*
+
+### S2.1 Codon-Level Differences, Internal Gaps, and IUPAC Ambiguity Handling
+Throughout this supplement, *differences* refer to cross-sectional counts relative to the homotypic Sabin reference and *substitutions* refer to the evolutionary process. Let $j \in \{1, \dots, L_s\}$ index codons along the Sabin reference of serotype $s \in \{\text{PV1}, \text{PV2}, \text{PV3}\}$ ($L_{\text{PV1}} = 302$, $L_{\text{PV2}} = 301$, $L_{\text{PV3}} = 300$), $r_j \in \{\text{A,C,G,T}\}^3$ be the reference codon with amino acid $\text{aa}_j = \text{AA}(r_j)$, and $q_j$ be the aligned query codon (`utils/R/common.R::codon_divergence_stats`).
+
+Leading and trailing gap runs outside the query's covered span $[s_{\text{start}}, s_{\text{end}}]$ represent missing coverage and are excluded from all denominators. Any codon touched by an internal gap within $[s_{\text{start}}, s_{\text{end}}]$ is counted as an in-frame deletion codon ($Y_j = 1$ nonsynonymous difference, zero synonymous weight, and +1 nucleotide difference under the threshold counting convention) and retained in both assessable denominators; zero misphased gaps occurred in Release 5.5.0.
+
+Ambiguous consensus bases—such as mixed-base calls in uncloned Sanger consensus sequences from prolonged infections—often still resolve amino-acid identity relative to Sabin even when nucleotide identity is unresolved. Dropping every IUPAC-bearing codon reduces assessable exposures unnecessarily. We therefore keep exact integer nonsynonymous counts ($Y_j \in \{0, 1\}$) while resolving non-gap IUPAC codons via their compatible codon set $\mathcal{A}_j \subseteq \{\text{A,C,G,T}\}^3$ and translated amino-acid set $\mathcal{AA}_j = \{\text{AA}(c) : c \in \mathcal{A}_j\}$:
+
+1. **Unambiguous A/C/G/T codon ($|\mathcal{A}_j| = 1$):** Assessable in both denominators, with $Y_j = \mathbb{I}(\text{AA}(q_j) \ne \text{aa}_j)$, synonymous weight $s_j = \mathbb{I}(q_j \ne r_j \land Y_j = 0)$, and nucleotide difference count $n_j = \sum_{p=1}^3 \mathbb{I}(q_{j,p} \ne r_{j,p})$.
+2. **Unambiguously matching Sabin in amino acid ($\mathcal{AA}_j = \{\text{aa}_j\}$):** Retained in the nonsynonymous assessable denominator with integer $Y_j = 0$:
+   - *Strictly synonymous difference* ($r_j \notin \mathcal{A}_j$, e.g., `CTA` vs. `CTY`): retained in the synonymous denominator with $s_j = 1.0$ and guaranteed nucleotide difference $n^{\text{guar}}_j = \sum_{p=1}^3 \mathbb{I}(r_{j,p} \notin \text{IUPAC}(q_{j,p})) \ge 1$.
+   - *Non-`N` reference-or-synonymous ambiguity* ($r_j \in \mathcal{A}_j$ with no `N`, e.g., `TTT` vs. `TTY`): retained in the synonymous denominator with uniform convention $s_j = \frac{1}{|\mathcal{A}_j|}\sum_{c \in \mathcal{A}_j} \mathbb{I}(c \ne r_j)$ (0.5 for two-base `R/Y/S/W/K/M`, 2/3 for three-base `B/D/H/V`) and $n^{\text{guar}}_j = 0$. Uniform averaging is an explicit mathematical convention over compatible codons; consensus calls do not determine underlying allele frequencies.
+   - *Four-fold `N` ambiguity* ($r_j \in \mathcal{A}_j$ containing `N`, e.g., `GCA` vs. `GCN`): retained in the nonsynonymous denominator ($Y_j = 0$) and omitted from the synonymous denominator (`syn_assessable_codons`).
+3. **Unambiguously different in amino acid from Sabin ($\text{aa}_j \notin \mathcal{AA}_j$, e.g., `GCT` vs. `ACY` or `ACN`):** Retained in both denominators with integer $Y_j = 1$, $s_j = 0$, and $n^{\text{guar}}_j \ge 1$ (which holds whenever $\text{aa}_j \notin \mathcal{AA}_j$, since $r_j \notin \mathcal{A}_j$).
+4. **Amino-acid ambiguous ($\text{aa}_j \in \mathcal{AA}_j$ and $|\mathcal{AA}_j| > 1$, e.g., `GCT` vs. `RCT`):** Omitted from both nonsynonymous and synonymous denominators.
+
+Let $A_{\text{syn}}$ denote `syn_assessable_codons`, $A_{\text{ch}}$ denote nonsynonymous assessable codons in compartment $\text{ch} \in \{\text{GK}, \text{N-Ag}, \text{Core}, \text{bg}\}$ of length $L_{s,\text{ch}}$, and $Y_{\text{ch}} = \sum_{j \in \text{ch}} Y_j$. We define coverage-adjusted synonymous divergence $d_{\text{syn}}$ (denoted `d_s` in output tables; neither elapsed time nor a substitution-model $dN/dS$ ratio), compartment exposures, and exposure-adjusted nonsynonymous counts (used by discriminative comparators and Text S7) for positive exposures as:
 
 $$
-d_s = \left(\sum_{k=1}^{L_s} s_k\right)\frac{L_s}{A_{\text{syn}}}, \qquad E_{\text{core}} = \frac{A_{\text{core}}}{L_{s,\text{core}}}, \qquad E_{\text{nag}} = \frac{A_{\text{nag}}}{L_{s,\text{nag}}}.
+d_{\text{syn}} = \left(\sum_{j=1}^{L_s} s_j\right)\frac{L_s}{A_{\text{syn}}}, \qquad E_{\text{ch}} = \frac{A_{\text{ch}}}{L_{s,\text{ch}}}, \qquad d_n^{\text{ch}} = \frac{Y_{\text{ch}}}{E_{\text{ch}}},
 $$
 
-In Release `5.5.0`, Option-2 resolution rescues all `3` previously QC-failed chronic `iVDPV2` isolates (`PV2-IRN-2017-1`, which carried 30–36 heterozygous 3rd-position `R/Y` calls that previously reduced `bg_exposure` below `0.90`), bringing labeled QC failures to `0`.
+with background exposure `bg_exposure` $= A_{\text{bg}} / L_{s,\text{bg}} = (A_{\text{core}} + A_{\text{nag}}) / (L_{s,\text{core}} + L_{s,\text{nag}})$. Resolving amino-acid-unambiguous IUPAC codons raises `bg_exposure` from 0.880–0.893 to 0.980–0.993 on three Sanger-sequenced PV2 chronic-shedder records (`PV2-IRN-2017-1`, carrying 25, 29, and 32 literal 3rd-position `R`/`Y` calls), eliminating all three labeled low-exposure QC failures.
 
-### S2.2 Three-Way Disjoint VP1 Partition on `POLIO_unified` MSA Coordinates
-Using the cross-serotype `POLIO_unified` VP1 alignment (`306` codon columns; `data/reference/vp1_msa_codon_map.csv`), each serotype's VP1 codons are partitioned **disjointly** with **primary Sabin attenuation gatekeepers stripped first** (taking precedence over both `N-Ag` and `Core`):
+### S2.2 Three-Way Disjoint VP1 Compartment Partition
+Across the cross-serotype `POLIO_unified` alignment (306 codon columns; `data/reference/vp1_msa_codon_map.csv`), each serotype's VP1 codons are partitioned operationally into three disjoint compartments with primary literature-anchored Sabin attenuation gatekeepers (`GK`; `data/reference/vp1_gatekeeper_sites.csv`) stripped first—taking precedence over both neutralizing antigenic loops (`N-Ag`) and the residual set (`Core`):
 
-| Compartment | PV1 (`302` codons) | PV2 (`301` codons) | PV3 (`300` codons) | Role in Two-Channel Model |
+| Compartment | PV1 (302 codons; PV1 numbering) | PV2 (301 codons; PV2 numbering) | PV3 (300 codons; PV3 numbering) | Role in Two-Channel Model |
 |---|---|---|---|---|
-| **Gatekeepers (`GK`, primary tier)** | `4` codons: non-antigenic `88` (`A→T`); `N-Ag1` `90` (`I→M`), `99` (`K→T/E/N`), `106` (`T→A`) | `1` codon: non-antigenic `143` (`I→T/V/N/S`) | `2` codons: non-antigenic `6` (`T→I`), `54` (`A→V/T`) | **Excluded from scored counts ($Y_{\text{core}}, Y_{\text{nag}}$)**; enters training only via GPEI nucleotide truncation (`gk_nt_diffs`) and purely synonymous changes in $d_s$ |
-| **Neutralizing Antigenic Loops (`N-Ag`, non-GK)** | `28` codons (`N-Ag1` `89, 91–98, 100–105`; `N-Ag2` `221–226`; `N-Ag3a` `286–292`) | `30` codons (`N-Ag1` `89–106`; `N-Ag2` `221–226`; `N-Ag3a` `286–291`) | `31` codons (`N-Ag1` `87–104`; `N-Ag2` `219–225`; `N-Ag3a` `285–290`) | Scored integer count $Y_{\text{nag}}$ with exposure $E_{\text{nag}}$ |
-| **Structural Core (`Core`, non-GK)** | `270` codons | `270` codons | `267` codons | Scored integer count $Y_{\text{core}}$ with exposure $E_{\text{core}}$ |
+| **Primary gatekeepers (`GK`)** | 4 codons: non-antigenic 88 (`A→T`); `N-Ag1` 90 (`I→M`), 99 (`K→T/E/N`), 106 (`T→A`) | 1 codon: non-antigenic 143 (`I→T/V/N/S`) | 2 codons: non-antigenic 6 (`T→I`), 54 (`A→V/T`) | Excluded *a priori* from scored nonsynonymous counts ($Y_{\text{core}}, Y_{\text{nag}}$); enters training only via nucleotide truncation (`gk_nt_diffs`) and synonymous changes in $d_{\text{syn}}$ |
+| **Neutralizing antigenic loops (`N-Ag`, non-GK)** | 28 codons (`N-Ag1` 89, 91–98, 100–105; `N-Ag2` 221–226; `N-Ag3a` 286–292) | 30 codons (`N-Ag1` 89–106; `N-Ag2` 221–226; `N-Ag3a` 286–291) | 31 codons (`N-Ag1` 87–104; `N-Ag2` 219–225; `N-Ag3a` 285–290) | Scored integer count $Y_{\text{nag}}$ with exposure $E_{\text{nag}}$ |
+| **Residual VP1 Core (`Core`, non-GK)** | 270 codons | 270 codons | 267 codons | Scored integer count $Y_{\text{core}}$ with exposure $E_{\text{core}}$ |
 
-By construction, $L_{s,\text{gk}} + L_{s,\text{nag}} + L_{s,\text{core}} = L_s$ and $Y_{\text{bg}} = Y_{\text{core}} + Y_{\text{nag}}$ identically. Non-antigenic canonical attenuating sites (`PV1-88`, `PV2-143`, `PV3-6`, `PV3-54`) and `N-Ag1` attenuating sites (`PV1-90/99/106`) revert rapidly under strong positive selection in both `cVDPV` and `iVDPV` (identical class medians within every serotype: `3`, `1`, and `2` AA changes), so stripping them removes shared baseline offset without sacrificing regime discrimination. Secondary (`expanded`-tier) Sabin-vs-parental sites (`PV1`: `36, 95, 134`; `PV2`: `280`; `PV3`: `286`) remain in `Core`/`N-Ag`, with any shared rapid reversion absorbed into class-neutral baseline bursts $\alpha_s$ that cancel out of the LLR.
+By construction, $L_{s,\text{gk}} + L_{s,\text{nag}} + L_{s,\text{core}} = L_s$ and $Y_{\text{bg}} = Y_{\text{core}} + Y_{\text{nag}}$. `Core` is defined operationally as the residual VP1 codon set outside primary gatekeepers and canonical antigenic loops (`N-Ag1`/`N-Ag2`/`N-Ag3a`; Hogle et al. 1985, Minor et al. 1986, Page et al. 1988). Stripping primary attenuating sites (`PV1`: 88, 90, 99, 106; `PV2`: 143; `PV3`: 6, 54; Bouchard et al. 1995, Ren et al. 1991, Macadam et al. 1993, Tatem et al. 1992, Minor et al. 1989, Famulare et al. 2016, Stern et al. 2017) is an *a priori* mechanistic modeling choice separating rapid positive-selection reversions from background nonsynonymous evolution; secondary Sabin-vs-parental codons (`PV1`: 36, 95, 134; `PV2`: 280; `PV3`: 286) remain in `Core` or `N-Ag` under the primary tier.
 
-### S2.3 Exact $O(L)$ Intra-VP1 Intertypic Recombinant Screen
-Before clock scoring, each query sequence $q$ of serotype $s$ is mapped onto `POLIO_unified` nucleotide coordinates ($N = 918$ positions) and compared against each heterotypic Sabin reference $o \in \{\text{PV1, PV2, PV3}\} \setminus \{s\}$ (`utils/R/common.R::detect_vp1_intertypic_recombinant_table`). At every position $m \in \{1, \dots, N\}$ where $q_m$, $r^{(s)}_m$, and $r^{(o)}_m$ are all unambiguous bases in $\{\text{A,C,G,T}\}$, define the signed mismatch-gain indicator:
+### S2.3 Exact $O(N)$ Intra-VP1 Intertypic Recombinant Screen
+Prior to clock scoring, each query $q$ of serotype $s$ is mapped onto `POLIO_unified` nucleotide coordinates ($N = 918$) and compared against each heterotypic Sabin reference $o \in \{\text{PV1}, \text{PV2}, \text{PV3}\} \setminus \{s\}$ (`utils/R/common.R::detect_vp1_intertypic_recombinant_table`). Let $v^{(o)}_m = \mathbb{I}(q_m, r^{(s)}_m, r^{(o)}_m \in \{\text{A,C,G,T}\})$ mark comparable positions, and define:
 
 $$
-g^{(o)}_m = \mathbb{I}\!\left(q_m \ne r^{(s)}_m\right) - \mathbb{I}\!\left(q_m \ne r^{(o)}_m\right) \in \{-1, 0, +1\},
+g^{(o)}_m = v^{(o)}_m \left[\mathbb{I}\!\left(q_m \ne r^{(s)}_m\right) - \mathbb{I}\!\left(q_m \ne r^{(o)}_m\right)\right] \in \{-1, 0, +1\}.
 $$
 
-with $g^{(o)}_m = 0$ at non-comparable positions. Finding the contiguous tract $[a^*, b^*]$ maximizing total nucleotide mismatch reduction $G^{(o)} = \sum_{m=a}^{b} g^{(o)}_m$ is the exact maximum-subarray problem, solved deterministically in $O(N)$ time via Kadane's algorithm (Bentley 1984). Let $M_{\text{own}} = \sum_{m=a^*}^{b^*} \mathbb{I}(q_m \ne r^{(s)}_m)$ and $M_{\text{other}} = \sum_{m=a^*}^{b^*} \mathbb{I}(q_m \ne r^{(o)}_m)$ be the homotypic and heterotypic mismatches inside $[a^*, b^*]$ for the partner $o^*$ attaining $G = \max_o G^{(o)}$. A sequence is flagged as `qc_fail_vp1_capsid_recombinant` and withheld from clock scoring if and only if:
+The contiguous tract $[a^*, b^*]$ maximizing $G^{(o)} = \sum_{m=a}^{b} g^{(o)}_m$ is found by Kadane's exact $O(N)$ maximum-subarray algorithm (Bentley 1984), breaking ties by first strict improvement across both positions and partner iteration order. For the maximizing partner $o^*$ with $G = \max_o G^{(o)}$, compute comparable-site mismatches inside $[a^*, b^*]$:
+
+$$
+M_{\text{own}} = \sum_{m=a^*}^{b^*} v^{(o^*)}_m \, \mathbb{I}\!\left(q_m \ne r^{(s)}_m\right), \qquad M_{\text{other}} = \sum_{m=a^*}^{b^*} v^{(o^*)}_m \, \mathbb{I}\!\left(q_m \ne r^{(o^*)}_m\right).
+$$
+
+A query is flagged as a candidate intra-VP1 intertypic recombinant (`qc_fail_vp1_capsid_recombinant`) and withheld from clock scoring if and only if:
 
 $$
 G \ge 6 \;\text{nt}, \qquad M_{\text{other}} \le 2 \;\text{nt}, \qquad \frac{M_{\text{other}}}{M_{\text{own}}} \le 0.25.
 $$
 
-In Release `5.5.0`, this screen flags `24` unclassified lineages (`23/38` `PV3` `S3/S2` 3'-VP1 crossovers spanning MSA codons `259–305` and `1` `PV2` `S2/S3` crossover `PV2-CHN-1997-1`) and `0` sequences across all `1,967` labeled and `3,394` `Sabin-like` records.
+In Release 5.5.0, this rule flags 24 unclassified lineages (23 of 38 PV3 lineages with 3'-VP1 `S3/S2` candidate tracts spanning combined alignment codons 259–305 across variable breakpoints, plus one PV2 `S2/S3` lineage `PV2-CHN-1997-1`) and 0 of 1,967 labeled or 3,394 `Sabin-like` records (zero flagged controls describes this reference corpus and does not by itself establish sensitivity).
 
 ---
 
 ## Text S3. Two-Channel Evolutionary Model, Observation Truncation, Weighting, and Inference *(← Main §2.3)*
 
 ### S3.1 Saturating Immigration–Purging Mean Trajectories (`two_channel_core_nag`)
-Conditioned on synonymous clock age $d_{s,i} \ge 0$, define $t_{s,i} = d_{s,i} + \Delta_s$ with small-time clock buffer $\Delta_s = 0.5$ synonymous codons (regularizing $d_s = 0$ without breaking origin neutrality). Following the immigration–purging ODE of Wong, Gauld, & Famulare (2023), a compartment with initial nonsynonymous accumulation rate $\omega_0$ and effective purging/saturation rate $\kappa \ge 0$ satisfies $\frac{d\mu}{dt} = \omega_0 - \kappa\,\mu$, whose exact integral is $\omega_0\,\phi(\kappa, t_s)$ where:
+Conditioned on serotype $s$, synonymous divergence $d_{\text{syn}} \ge 0$, and compartment exposures $(E_{\text{core}}, E_{\text{nag}})$, define buffered clock divergence $t_{\text{syn}} = d_{\text{syn}} + \Delta_{\text{syn}}$ with $\Delta_{\text{syn}} = 0.5$ synonymous codons. Motivated by the deleterious-mutation accumulation and purifying-selection mechanism of Wong, Gauld, & Famulare (2023), we introduce a two-channel deterministic mean trajectory in $d_{\text{syn}}$ units as this study's parametric approximation. Each compartment's accumulating component satisfies $\frac{dm}{dt} = \omega_0 - \kappa m$ with $m(0) = 0$, giving $m(t_{\text{syn}}) = \omega_0\,\phi(\kappa, t_{\text{syn}})$ where:
 
 $$
-\phi(\kappa, t_s) = \frac{1 - e^{-\kappa t_s}}{\kappa} = \begin{cases} t_s\left(1 - \tfrac{1}{2}\kappa t_s + \tfrac{1}{6}(\kappa t_s)^2\right), & \kappa t_s < 10^{-4}, \\ \left(1 - e^{-\kappa t_s}\right)/\kappa, & \kappa t_s \ge 10^{-4}, \end{cases}
+\phi(\kappa, t_{\text{syn}}) = \frac{1 - e^{-\kappa t_{\text{syn}}}}{\kappa},
 $$
 
-with implied asymptotic ceiling $M = \omega_0 / \kappa$ (and smooth linear drift limit $\phi(\kappa, t_s) \to t_s$ as $\kappa \to 0$).
+with asymptotic limit $M = \omega_0 / \kappa$ for that component (and linear limit $\phi(\kappa, t_{\text{syn}}) \to t_{\text{syn}}$ as $\kappa \to 0$). *(Computational note: for $\kappa t_{\text{syn}} < 10^{-4}$, $\phi(\kappa, t_{\text{syn}})$ is evaluated via the 3rd-order Taylor approximation $\phi(\kappa, t_{\text{syn}}) \approx t_{\text{syn}}(1 - \tfrac{1}{2}\kappa t_{\text{syn}} + \tfrac{1}{6}(\kappa t_{\text{syn}})^2)$ to avoid catastrophic cancellation.)*
 
-For class $k \in \{I, C\}$ and serotype $s \in \{\text{PV1, PV2, PV3}\}$ with exposures $(E_{i,\text{core}}, E_{i,\text{nag}})$ and shared early reversion ramp $r(t_s) = 1 - e^{-t_s / \tau_{\text{rev}}}$:
+With shared early ramp $r(t_{\text{syn}}) = 1 - e^{-t_{\text{syn}} / \tau_{\text{rev}}}$, expected counts for regime $k \in \{I, C\}$ are:
 
-1. **Structural Core channel** (universal purifying selection, strictly ordered $\mu^{\text{core}}_{C,s}(t_s) < \mu^{\text{core}}_{I,s}(t_s)$ for all $t_s > 0$):
-
-$$
-\mu^{\text{core}}_{I,s}(t_s) = E_{\text{core}}\left[\alpha^{\text{core}}_s\, r(t_s) + \omega^{\text{core}}_0\, \phi\!\left(\kappa^{\text{core}}_{I,s}, t_s\right)\right],
-$$
+1. **VP1 Core channel** (stronger purging in $C$ imposed by $\Delta\kappa^{\text{core}} > 0$, so $\mu^{\text{core}}_{C,s}(t_{\text{syn}}) < \mu^{\text{core}}_{I,s}(t_{\text{syn}})$ for all $t_{\text{syn}} > 0$):
 
 $$
-\mu^{\text{core}}_{C,s}(t_s) = E_{\text{core}}\left[\alpha^{\text{core}}_s\, r(t_s) + \omega^{\text{core}}_0\, \phi\!\left(\kappa^{\text{core}}_{C,s}, t_s\right)\right],
+\mu^{\text{core}}_{k,s}(t_{\text{syn}}) = E_{\text{core}}\left[\alpha^{\text{core}}_s\, r(t_{\text{syn}}) + \omega^{\text{core}}_0\, \phi\!\left(\kappa^{\text{core}}_{k,s}, t_{\text{syn}}\right)\right], \qquad k \in \{I, C\}.
 $$
 
-where each serotype's intrahost Core ceiling is physically bounded by the compartment codon length $L_{s,\text{core}}$ via:
+Each serotype's intrahost Core component ceiling is bounded by compartment length $L_{s,\text{core}}$:
 
 $$
 p^{\text{perm}}_{I,s} = \text{logit}^{-1}\!\left(-u^{\text{core}}_{I,s}\right) \in (0, 1), \qquad M^{\text{core}}_{I,s} = L_{s,\text{core}}\, p^{\text{perm}}_{I,s}, \qquad \kappa^{\text{core}}_{I,s} = \frac{\omega^{\text{core}}_0}{M^{\text{core}}_{I,s}},
 $$
 
-and circulating purifying selection adds a strictly positive shared purging increment $\Delta\kappa^{\text{core}} > 0$:
+and $\kappa^{\text{core}}_{C,s} = \kappa^{\text{core}}_{I,s} + \Delta\kappa^{\text{core}}$. Note two structural distinctions: (i) the shared additive burst $\alpha^{\text{core}}_s r(t_{\text{syn}})$ cancels in the difference of means $\mu^{\text{core}}_{I,s} - \mu^{\text{core}}_{C,s}$, though it remains inside the logarithms of the Negative Binomial likelihood ratio; and (ii) $M^{\text{core}}_{C,s}$ (`2.20–2.30`) is the asymptote of the accumulating component alone, whereas the **total full-exposure circulating Core mean** tends to $\alpha^{\text{core}}_s + M^{\text{core}}_{C,s}$ (fitted limits 3.07, 3.25, and 3.82 amino-acid differences for PV1, PV2, and PV3). The codon-length bound restricts the mean parameter $M^{\text{core}}_{I,s}$, while the Negative Binomial count distribution itself has no hard upper bound.
+
+2. **Neutralizing antigenic loop (`N-Ag`) channel** (fitted in aggregate across `N-Ag1`/`N-Ag2`/`N-Ag3a`; does not localize an effect to a single loop by itself):
 
 $$
-\kappa^{\text{core}}_{C,s} = \kappa^{\text{core}}_{I,s} + \Delta\kappa^{\text{core}} > \kappa^{\text{core}}_{I,s} \implies M^{\text{core}}_{C,s} = \frac{\omega^{\text{core}}_0}{\kappa^{\text{core}}_{C,s}} < M^{\text{core}}_{I,s}.
-$$
-
-2. **Neutralizing Antigenic Loop (`N-Ag`) channel** (origin-neutral serotype early adaptation + late intrahost divergence):
-
-$$
-\mu^{\text{nag}}_{I,s}(t_s) = E_{\text{nag}}\left[\alpha^{\text{nag}}_{I,s}\, r(t_s) + \omega^{\text{nag}}_0\, \phi\!\left(\kappa^{\text{nag}}_I, t_s\right)\right],
+\mu^{\text{nag}}_{I,s}(t_{\text{syn}}) = E_{\text{nag}}\left[\alpha^{\text{nag}}_{I,s}\, r(t_{\text{syn}}) + \omega^{\text{nag}}_0\, \phi\!\left(\kappa^{\text{nag}}_I, t_{\text{syn}}\right)\right],
 $$
 
 $$
-\mu^{\text{nag}}_{C,s}(t_s) = E_{\text{nag}}\left[\alpha^{\text{nag}}_{I,s}\, r(t_s)\, \exp\!\left(\delta^{\text{nag}}_s\, g(d_s)\right) + \omega^{\text{nag}}_0\, \phi\!\left(\kappa^{\text{nag}}_C, t_s\right)\right],
+\mu^{\text{nag}}_{C,s}(t_{\text{syn}}) = E_{\text{nag}}\left[\alpha^{\text{nag}}_{I,s}\, r(t_{\text{syn}})\, \exp\!\left(\delta^{\text{nag}}_s\, g(d_{\text{syn}})\right) + \omega^{\text{nag}}_0\, \phi\!\left(\kappa^{\text{nag}}_C, t_{\text{syn}}\right)\right],
 $$
 
-where $g(d_s) = 1 - e^{-d_s / \tau_{\text{rev}}}$ vanishes identically at $d_s = 0$ (preserving exact Sabin origin neutrality) and approaches $1$ for $d_s \gtrsim 3$, $\kappa^{\text{nag}}_I = \omega^{\text{nag}}_0 / (\bar{L}_{\text{nag}}\,\text{logit}^{-1}(-u^{\text{nag}}_I))$ with $\bar{L}_{\text{nag}} = \frac{1}{3}\sum_s L_{s,\text{nag}} = 29.67$ codons, and $\kappa^{\text{nag}}_C = \kappa^{\text{nag}}_I + \Delta\kappa^{\text{nag}}$. Under zero-centered shrinkage $\delta^{\text{nag}}_s \sim \mathcal{N}(0, 0.75^2)$, PV1 and PV2 shrink near/below zero while PV3 accommodates rapid early `N-Ag3a` outbreak adaptation.
+where the smooth gate $g(d_{\text{syn}}) = 1 - e^{-d_{\text{syn}} / \tau_{\text{rev}}}$ equals 0 at $d_{\text{syn}} = 0$ and reaches ~0.98 by $d_{\text{syn}} = 3$ at the fitted timescale $\tau_{\text{rev}} = 0.80$ (so $e^{\delta^{\text{nag}}_s}$ is the limiting fold change of the early `N-Ag` burst in $C$ relative to $I$). Intrahost `N-Ag` saturation is shared across serotypes via $M^{\text{nag}}_I = \bar{L}_{\text{nag}}\,\text{logit}^{-1}(-u^{\text{nag}}_I)$ ($\bar{L}_{\text{nag}} = 29.67$ codons), $\kappa^{\text{nag}}_I = \omega^{\text{nag}}_0 / M^{\text{nag}}_I$, and $\kappa^{\text{nag}}_C = \kappa^{\text{nag}}_I + \Delta\kappa^{\text{nag}}$. Because $t_{\text{syn}} = 0.5$ at $d_{\text{syn}} = 0$ while $\kappa_C > \kappa_I$, the combined model is **near-neutral** (rather than identically 0.5) at the Sabin origin, giving balanced scores of `0.50064` at $d_{\text{syn}} = 0$.
 
-### S3.2 Negative Binomial Count Likelihood with Shared Channel Dispersion
-Given $(d_{s,i}, s_i, k_i)$, raw integer nonsynonymous counts are modeled as conditionally independent Negative Binomial draws with **class-shared** dispersion $\theta_{\text{core}} > 0$ and $\theta_{\text{nag}} > 0$ (parameterization $\text{Var}(Y) = \mu + \mu^2 / \theta$):
+### S3.2 Negative Binomial Count Likelihood
+Conditional on $(d_{\text{syn},i}, s_i, k_i, E_{i,\text{core}}, E_{i,\text{nag}})$ and **prior to** conditioning on the VDPV nucleotide threshold below, the two observed integer counts are modeled as independent Negative Binomial draws with class-shared inverse-dispersion parameters $\theta_{\text{core}}, \theta_{\text{nag}} > 0$ ($\text{Var}(Y) = \mu + \mu^2/\theta$):
 
 $$
-Y_{i,\text{core}} \sim \text{NB}\!\left(\mu^{\text{core}}_{k_i, s_i}(t_{s,i}),\, \theta_{\text{core}}\right), \qquad Y_{i,\text{nag}} \sim \text{NB}\!\left(\mu^{\text{nag}}_{k_i, s_i}(t_{s,i}),\, \theta_{\text{nag}}\right).
+Y_{i,\text{core}} \sim \text{NB}\!\left(\mu^{\text{core}}_{k_i, s_i}(t_{\text{syn},i}),\, \theta_{\text{core}}\right), \qquad Y_{i,\text{nag}} \sim \text{NB}\!\left(\mu^{\text{nag}}_{k_i, s_i}(t_{\text{syn},i}),\, \theta_{\text{nag}}\right).
 $$
 
-Sharing $\theta_{\text{ch}}$ across classes $C$ and $I$ reflects Gamma-distributed between-lineage rate heterogeneity and ensures all $\log\Gamma(Y + \theta)$ terms cancel identically in the log-likelihood ratio (`Text S3.6`), guaranteeing strict monotonicity of $\text{LLR}_{\text{core}}$ in $Y_{\text{core}}$ with zero lower-tail artifacts at $Y_{\text{core}} = 0$.
+Sharing $\theta_{\text{ch}}$ across classes causes all $\log\Gamma(Y + \theta)$ terms to cancel identically in the log-likelihood ratio (`Text S3.6`). Together with $\mu^{\text{core}}_{C,s} < \mu^{\text{core}}_{I,s}$, this guarantees that $\text{LLR}_{\text{core}}$ is strictly decreasing in $Y_{\text{core}}$ at any fixed positive exposure and $d_{\text{syn}}$.
 
-### S3.3 Definitional GPEI VDPV-Threshold Left-Truncation (Training Only)
-Public surveillance ascertains VDPVs using serotype-specific VP1 nucleotide cutoffs ($T_{\text{PV1}} = T_{\text{PV3}} = 10$ nt; $T_{\text{PV2}} = 6$ nt). Let $n^{\text{tot}}_i = n^{\text{syn}}_i + n^{\text{gk}}_i + n^{\text{bg}}_i$ be the isolate's total guaranteed VP1 nucleotide differences.
+### S3.3 Retrospective Working Observation Model for the GPEI Nucleotide Threshold (Training Only)
+Under current GPEI definitions, complete-VP1 VDPV ascertainment requires $\ge 10$ nucleotide differences for PV1 and PV3 and $\ge 6$ for PV2 (the PV2 cutoff shifted from 10 to 6 nt in 2010; 29 of 415 active PV2 records collected before 2010 carry 6–9 differences under our counting rule). Because collection year alone does not establish the historical ascertainment pathway applied to each deposited isolate, we apply a common retrospective working observation model during training (`utils/R/validation.R::prepare_vp1_feature_table`):
 
-- **Epidemiologically linked sub-threshold isolates** ($n^{\text{tot}}_i < T_{s_i}$; `n = 20` active training isolates): admitted via epidemiological linkage rather than the nucleotide threshold, so they enter the training likelihood **uncensored** ($y_{\min,\text{bg},i} = 0$).
-- **Threshold-ascertained isolates** ($n^{\text{tot}}_i \ge T_{s_i}$): conditioned on the exact minimum background nonsynonymous codon count required to clear $T_{s_i}$ given observed synonymous, gatekeeper, and multi-nucleotide codon differences ($n^{\text{bg,extra}}_i = \max(n^{\text{bg}}_i - Y_{i,\text{core}} - Y_{i,\text{nag}}, 0)$):
+Let $n^{\text{tot}}_i = n^{\text{syn}}_i + n^{\text{gk}}_i + n^{\text{bg}}_i$ be the isolate's guaranteed VP1 nucleotide difference count, $T_{s_i} \in \{10, 6, 10\}$ be the working cutoff, and $n^{\text{bg,extra}}_i = \max(n^{\text{bg}}_i - Y_{i,\text{core}} - Y_{i,\text{nag}}, 0)$ be extra within-codon nucleotide differences (held fixed in this approximation):
+- **20 labeled isolates below $T_{s_i}$** ($n^{\text{tot}}_i < T_{s_i}$): retained in Release 5.5.0 based on record or curation provenance (12 Angolan cVDPV2 records with explicit depositor attestation overriding a `Sabin-like` call, and 8 curated classifications comprising 6 cVDPV [one `cVDPV-n`] and 2 iVDPV records belonging to known patient series). These enter the training likelihood **untruncated** ($y_{\min,\text{bg},i} = 0$).
+- **1,721 isolates clearing $T_{s_i}$ with zero background floor** ($y_{\min,\text{bg},i} = 0$): synonymous, gatekeeper, and extra within-codon nucleotide differences alone reach $T_{s_i}$, so they enter untruncated.
+- **173 isolates treated as threshold-selected** ($y_{\min,\text{bg},i} > 0$), where:
 
 $$
 y_{\min,\text{bg},i} = \max\!\left(0,\, T_{s_i} - n^{\text{syn}}_i - n^{\text{gk}}_i - n^{\text{bg,extra}}_i\right).
 $$
 
-In Release `5.5.0`, `173` active training isolates have $y_{\min,\text{bg},i} > 0$. For those isolates, the joint training log-likelihood subtracts the exact left-truncation normalizing probability $\log P(Y_{\text{core}} + Y_{\text{nag}} \ge y_{\min,\text{bg},i})$, evaluated without approximation via positive discrete convolution (`utils/R/generative_models.R::log_prob_nb_sum_ge`):
+For these 173 rows, the training log-likelihood subtracts $\log P(Y_{\text{core}} + Y_{\text{nag}} \ge y_{\min,\text{bg},i})$, computed via the exact positive discrete convolution for independent pre-selection Negative Binomial counts (`utils/R/generative_models.R::log_prob_nb_sum_ge`):
 
 $$
 P(Y_{\text{core}} + Y_{\text{nag}} \ge m) = P(Y_{\text{core}} \ge m) + \sum_{u=0}^{m-1} P(Y_{\text{core}} = u)\, P(Y_{\text{nag}} \ge m - u),
 $$
 
-computed in log-space via log-sum-exp. **At prediction time, scoring always uses the untruncated generative LLR** so risk scores vary smoothly below, at, and above the GPEI VDPV threshold (allowing direct evaluation on `Sabin-like` controls and early detections). Because GPEI left-truncation reflects a definitional ascertainment rule rather than a modeling option, it is retained in both `two_channel_core_nag` and `single_channel_bg_saturating`.
+evaluated in log-space by log-sum-exp. **At prediction time, scoring always uses the untruncated generative log-likelihood ratio**, allowing continuous evaluation below, at, and above $T_s$ (including `Sabin-like` controls).
 
-### S3.4 Epoch-Nested Cluster-Balanced Weights (and Why Lineage Random Effects Were Not Used)
-GenBank deposits are heavily clumped within major outbreaks and intensively sampled chronic shedders (`1,914` active isolates span only `103` distinct lineages / `104` lineage–class units; e.g., Nigeria 2005–08 contributes `>400` `cVDPV2` sequences, and one China patient contributes `34` `iVDPV3` sequences). To prevent sampling intensity from dominating trajectory estimation while preserving longitudinal range within multi-year lineages, we construct two-stage composite weights (`utils/R/validation.R::compute_balanced_cluster_weights`):
+### S3.4 Epoch-Nested Cluster-Balanced Weights and Parameter Uncertainty Scope
+Public GenBank deposits are concentrated in heavily sampled outbreaks and longitudinal patients: for example, lineage `PV2-NGA-2005-8` contributes 374 active records (370 from Nigeria; Burns et al. 2013), and one PV3 chronic-shedding patient contributes 34 active records sampled across 14 dates (33 published variants in Guo et al. 2023 plus same-day record `OQ466584.1` assigned to the lineage in the release ledger). Under unweighted fitting, dense early sampling inside a multi-year lineage dominates both the mean trajectory and the late observations that inform saturation curvature.
 
-1. **Epoch-nested within-lineage weighting (`w_cluster_epoch`):** Partition $d_s$ into `5`-synonymous-codon epochs $e(i) = \lfloor \max(d_{s,i}, 0) / 5 \rfloor$. Within each `(virus_type, class, lineage_group_id)` unit $g$ occupying $E_g$ distinct epochs with $n_{g,e}$ active isolates in epoch $e$, assign raw weight $w^{\text{raw}}_i = \frac{1}{E_g \, n_{g,e}}$, so every lineage–class unit sums to exactly `1.0`. Unlike flat inverse-cluster weighting ($1/n_g$), epoch nesting ensures that a dense early sequencing burst inside a multi-year outbreak or chronic shedder does not silence its late-divergence tail observations, which identify saturation curvature ($M, \kappa$).
-2. **Within-serotype class balancing and effective-sample scaling:** Within each serotype $s$ containing $U_s$ distinct lineage–class units, rescale $w^{\text{raw}}_i$ so total `cVDPV` weight equals total `iVDPV` weight ($U_s / 2$ each), and normalize globally so $\sum_{i=1}^{N} w_i = N_{\text{units}} = 104$ (never $N_{\text{isolates}} = 1,914$). This prevents `59` `cVDPV2` lineages from drowning out `15` `iVDPV2` lineages when estimating shared rates ($\omega_0, \tau_{\text{rev}}, \alpha_s$) and keeps Laplace posterior covariance calibrated to the lineage count rather than artificially shrunk by clonal replicates.
+We therefore construct two-stage composite likelihood weights (`utils/R/validation.R::compute_balanced_cluster_weights`):
+1. **Epoch-nested within-unit weights (`w_cluster_epoch`):** Bin $d_{\text{syn}}$ into 5-codon epochs $e(i) = \lfloor \max(d_{\text{syn},i}, 0) / 5 \rfloor$. Within each lineage–class unit $g$ spanning $E_g$ populated epochs with $n_{g,e}$ active isolates in epoch $e$, set $w^{\text{raw}}_i = 1 / (E_g n_{g,e})$ so every unit sums to 1.0 without allowing an early sequencing burst to erase that lineage's later epochs.
+2. **Within-serotype class balancing and objective scaling:** Within each serotype $s$ containing $U_s$ active lineage–class units, rescale $w^{\text{raw}}_i$ so total cVDPV weight equals total iVDPV weight ($U_s / 2$ each), and normalize globally so $\sum_i w_i = N_{\text{units}}$ (104 in the full fit, 103 in an ordinary LOCO fold, 102 when holding out the mixed-label Minnesota lineage, and 48 in the chronological training split).
 
-*Why lineage-level random effects (NB-GLMM) were not used:* Approximately `40%` of curated lineages are singletons or small clusters in which a lineage-specific random intercept is confounded with the Negative Binomial dispersion parameter $\theta$. Moreover, when scoring a **newly encountered** lineage with no prior samples, marginalizing over an unseen lineage's random effect simply yields a heavier-tailed marginal count distribution — which the weighted composite NB likelihood with freely estimated overdispersion $\theta_{\text{core}}, \theta_{\text{nag}}$ approximates cleanly in closed form without numerical quadrature or singleton identifiability pathology.
+Normalizing weights to $N_{\text{units}}$ fixes the scale of the composite log-likelihood relative to the prior penalties rather than letting 1,914 correlated isolates overwhelm the priors. It **does not** create 104 independent observations or guarantee nominal 95% frequentist coverage. Instead, the inverse-Hessian Delta-method bands below represent **approximate model-based parameter uncertainty intervals under the weighted composite objective**, whose abstention behavior is assessed empirically via grouped cross-validation (`Text S5`).
 
-### S3.5 MAP Estimation, Laplace Covariance, and Complete Parameter Table (with Units)
-All `20` unconstrained parameters $\boldsymbol{\psi} \in \mathbb{R}^{20}$ are estimated in base R by minimizing the penalized negative weighted log-likelihood:
+*Note on lineage-level random effects:* In Release 5.5.0, 24 of 103 curated lineages are singletons and 40 of 103 have at most three active isolates, making variance decomposition between within-lineage and between-lineage overdispersion weakly identified. Moreover, when predicting a newly detected lineage with no prior observations, marginalizing a general Negative Binomial random-intercept model need not retain a closed-form Negative Binomial marginal distribution. We therefore adopt the weighted composite Negative Binomial approximation with freely estimated dispersion parameters $(\theta_{\text{core}}, \theta_{\text{nag}})$.
 
-$$
-\mathcal{L}(\boldsymbol{\psi}) = -\sum_{i=1}^{N} w_i \, \ell_i(\boldsymbol{\psi}) + \Pi(\boldsymbol{\psi}),
-$$
+### S3.5 Optimization, Covariance Approximation, and Parameter Tables
+All 20 unconstrained parameters $\boldsymbol{\psi} \in \mathbb{R}^{20}$ are estimated by minimizing the penalized negative weighted composite log-likelihood $\mathcal{L}(\boldsymbol{\psi}) = -\sum_i w_i \ell_i(\boldsymbol{\psi}) + \Pi(\boldsymbol{\psi})$ via BFGS (`stats::optim(..., method = "BFGS", hessian = TRUE, control = list(maxit = 600, reltol = 1e-8))`). Approximate parameter covariance is obtained by inverting the symmetrized Hessian $\mathbf{H} = \frac{1}{2}(\hat{\mathbf{H}} + \hat{\mathbf{H}}^\top)$ with eigenvalues floored at $10^{-4}$, and standard errors on each isolate's predicted LLR follow from the central finite-difference Delta method ($\varepsilon = 10^{-4}$): $\text{SE}(\widehat{\text{LLR}}_i) = \sqrt{\mathbf{J}_i^\top \hat{\boldsymbol{\Sigma}} \mathbf{J}_i}$.
 
-via BFGS (`stats::optim(..., method = "BFGS", hessian = TRUE, control = list(maxit = 600, reltol = 1e-8))`). Posterior parameter covariance is obtained by Laplace inversion of the symmetrized Hessian $\mathbf{H} = \frac{1}{2}(\hat{\mathbf{H}} + \hat{\mathbf{H}}^\top)$ with eigenvalue flooring at `1e-4`: $\hat{\boldsymbol{\Sigma}} = \mathbf{V}\,\text{diag}(\max(\lambda_j, 10^{-4})^{-1})\,\mathbf{V}^\top$. Standard errors on each isolate's predicted $\text{LLR}$ are computed via central finite-difference Delta method ($\varepsilon = 10^{-4}$): $\text{SE}(\widehat{\text{LLR}}_i) = \sqrt{\mathbf{J}_i^\top \hat{\boldsymbol{\Sigma}} \mathbf{J}_i}$.
+#### Table S1A. Parameter Definitions, Units, and Prior Penalties (`two_channel_core_nag`)
 
-#### Table S1. Complete `two_channel_core_nag` Parameters, Hierarchical Priors, Units, and v2.2 MAP Estimates (Release `5.5.0`)
+| # | Unconstrained → Natural Parameter | Interpretation | Natural-Scale Units | Prior Penalty $\Pi(\boldsymbol{\psi})$ | Prior Hyperparameter Units |
+|---:|---|---|---|---|---|
+| 1–3 | $\log \alpha^{\text{core}}_s \to \alpha^{\text{core}}_s$ | Shared early Core burst amplitude (PV1, PV2, PV3) | Expected Core AA differences | $\frac{(\overline{\log \alpha^{\text{core}}} - \log 1.0)^2}{2(1.5)^2} + \frac{\sum_s (\log \alpha^{\text{core}}_s - \overline{\log \alpha^{\text{core}}})^2}{2(0.75)^2}$ | Mean: log(AA diff); SDs: log-units |
+| 4 | $\log \tau_{\text{rev}} \to \tau_{\text{rev}}$ | Shared early-reversion and N-Ag gate timescale | Synonymous VP1 codons | $\frac{(\log \tau_{\text{rev}} - \log 2.5)^2}{2(1.0)^2}$ | Mean: log(syn codons); SD: log-units |
+| 5 | $\log \omega^{\text{core}}_0 \to \omega^{\text{core}}_0$ | Shared initial Core accumulation rate ($t_{\text{syn}} \to 0$) | Core AA differences / syn codon | $\frac{(\log \omega^{\text{core}}_0 - \log 0.18)^2}{2(1.2)^2}$ | Mean: log(AA / syn); SD: log-units |
+| 6–8 | $u^{\text{core}}_{I,s} \to M^{\text{core}}_{I,s},\, \kappa^{\text{core}}_{I,s}$ | Intrahost Core component ceiling $M^{\text{core}}_{I,s} = L_{s,\text{core}}\,\text{logit}^{-1}(-u^{\text{core}}_{I,s})$ (PV1, PV2, PV3) | $M$: Core AA diff (component asymptote); $\kappa$: (syn codon)$^{-1}$ | $\frac{\sum_s (\log \kappa^{\text{core}}_{I,s} - \overline{\log \kappa^{\text{core}}_I})^2}{2(1.25)^2} + \frac{(\overline{\kappa^{\text{core}}_I})^2}{2(0.10)^2} + 10^{-3}\sum_s (u^{\text{core}}_{I,s})^2$ | Hierarchy SD: log-units; $\kappa$ scale: (syn codon)$^{-1}$; stabilizer: logit$^{-2}$ |
+| 9 | $\log \Delta\kappa^{\text{core}} \to \Delta\kappa^{\text{core}}$ | Shared cVDPV Core purging increment ($\kappa_C = \kappa_I + \Delta\kappa$) | (Synonymous codon)$^{-1}$ | $\frac{(\log \Delta\kappa^{\text{core}} - \log 0.05)^2}{2(1.5)^2}$ | Mean: log(syn$^{-1}$); SD: log-units |
+| 10 | $\log \theta_{\text{core}} \to \theta_{\text{core}}$ | Class-shared Core NB inverse dispersion ($\text{Var} = \mu + \mu^2/\theta$) | Dimensionless | $\frac{(\log \theta_{\text{core}} - \log 8.0)^2}{2(1.2)^2}$ | Mean: log(dimensionless); SD: log-units |
+| 11–13 | $\log \alpha^{\text{nag}}_{I,s} \to \alpha^{\text{nag}}_{I,s}$ | Baseline ($I$) early N-Ag burst amplitude (PV1, PV2, PV3) | Expected N-Ag AA differences | $\frac{(\overline{\log \alpha^{\text{nag}}_I} - \log 0.4)^2}{2(1.5)^2} + \frac{\sum_s (\log \alpha^{\text{nag}}_{I,s} - \overline{\log \alpha^{\text{nag}}_I})^2}{2(0.75)^2}$ | Mean: log(AA diff); SDs: log-units |
+| 14–16 | $\delta^{\text{nag}}_s$ | Serotype $C$-vs-$I$ early N-Ag limiting log fold-change (PV1, PV2, PV3) | Log fold-change ($e^{\delta}$ = ratio) | $\frac{\sum_s (\delta^{\text{nag}}_s)^2}{2(0.75)^2}$ | SD: log fold-change |
+| 17 | $\log \omega^{\text{nag}}_0 \to \omega^{\text{nag}}_0$ | Shared initial N-Ag accumulation rate | N-Ag AA differences / syn codon | $\frac{(\log \omega^{\text{nag}}_0 - \log 0.05)^2}{2(1.2)^2}$ | Mean: log(AA / syn); SD: log-units |
+| 18 | $u^{\text{nag}}_I \to M^{\text{nag}}_I,\, \kappa^{\text{nag}}_I$ | Shared intrahost N-Ag component ceiling $M^{\text{nag}}_I = \bar{L}_{\text{nag}}\,\text{logit}^{-1}(-u^{\text{nag}}_I)$ | $M$: N-Ag AA diff; $\kappa$: (syn codon)$^{-1}$ | $\frac{(\kappa^{\text{nag}}_I)^2}{2(0.15)^2} + 10^{-3}(u^{\text{nag}}_I)^2$ | $\kappa$ scale: (syn codon)$^{-1}$; stabilizer: logit$^{-2}$ |
+| 19 | $\log \Delta\kappa^{\text{nag}} \to \Delta\kappa^{\text{nag}}$ | Shared cVDPV N-Ag purging increment | (Synonymous codon)$^{-1}$ | $\frac{(\log \Delta\kappa^{\text{nag}} - \log 0.05)^2}{2(1.5)^2}$ | Mean: log(syn$^{-1}$); SD: log-units |
+| 20 | $\log \theta_{\text{nag}} \to \theta_{\text{nag}}$ | Class-shared N-Ag NB inverse dispersion | Dimensionless | $\frac{(\log \theta_{\text{nag}} - \log 5.0)^2}{2(1.2)^2}$ | Mean: log(dimensionless); SD: log-units |
 
-| # | Parameter (unconstrained / natural) | Biological Interpretation | Natural-Scale Units | Prior Specification (on unconstrained / natural scale) | Prior Hyperparameter Units | v2.2 MAP Estimate (natural scale) | Unconstrained MAP ± Laplace SE |
-|---:|---|---|---|---|---|---|---|
-| 1–3 | $\log \alpha^{\text{core}}_s \to \alpha^{\text{core}}_s$ | Shared early VP1 Core burst amplitude (PV1, PV2, PV3) | Expected Core AA substitutions | $\overline{\log \alpha^{\text{core}}} \sim \mathcal{N}(\log 1.0,\, 1.5^2)$; $\sum_s (\log \alpha^{\text{core}}_s - \overline{\log \alpha^{\text{core}}})^2 / (2 \cdot 0.75^2)$ | Mean: `log(AA subs)`; SDs: `log-units` | PV1 `0.87`, PV2 `0.94`, PV3 `1.55` | `-0.14 ± 0.49`, `-0.06 ± 0.31`, `+0.44 ± 0.38` |
-| 4 | $\log \tau_{\text{rev}} \to \tau_{\text{rev}}$ | Shared early-reversion & `N-Ag` adaptation timescale | Synonymous VP1 codons | $\log \tau_{\text{rev}} \sim \mathcal{N}(\log 2.5,\, 1.0^2)$ | Mean: `log(syn codons)`; SD: `log-units` | `0.80` syn codons | `-0.22 ± 0.55` |
-| 5 | $\log \omega^{\text{core}}_0 \to \omega^{\text{core}}_0$ | Shared initial VP1 Core AA immigration rate ($t_s \to 0$) | Core AA substitutions / synonymous codon | $\log \omega^{\text{core}}_0 \sim \mathcal{N}(\log 0.18,\, 1.2^2)$ | Mean: `log(AA / syn)`; SD: `log-units` | `0.180` AA/syn | `-1.71 ± 0.20` |
-| 6–8 | $u^{\text{core}}_{I,s} \to M^{\text{core}}_{I,s}$ (and $\kappa^{\text{core}}_{I,s}$) | Intrahost VP1 Core permissive-site ceiling $M^{\text{core}}_{I,s} = L_{s,\text{core}}\,\text{logit}^{-1}(-u^{\text{core}}_{I,s})$ (PV1, PV2, PV3) | $M$: Expected Core AA substitutions (asymptote); $\kappa$: `(syn codon)^(-1)` | $\sum_s (\log \kappa^{\text{core}}_{I,s} - \overline{\log \kappa^{\text{core}}_I})^2 / (2 \cdot 1.25^2) + \frac{1}{2}(\overline{\kappa^{\text{core}}_I}/0.10)^2 + 10^{-3}\sum_s (u^{\text{core}}_{I,s})^2$ | Hierarchy SD: `log-units`; $\kappa$ scale: `(syn codon)^(-1)`; stabilizer: `logit^(-2)` | $M_I$: PV1 `31.1` (`11.5%`), PV2 `89.0` (`33.0%`), PV3 `56.2` (`21.1%`) | `+2.04 ± 2.70`, `+0.71 ± 2.57`, `+1.32 ± 2.98` |
-| 9 | $\log \Delta\kappa^{\text{core}} \to \Delta\kappa^{\text{core}}$ | Shared cVDPV Core purifying-selection increment ($\kappa_C = \kappa_I + \Delta\kappa$) | `(synonymous codon)^(-1)` (implied $M^{\text{core}}_{C,s}$ in AA subs) | $\log \Delta\kappa^{\text{core}} \sim \mathcal{N}(\log 0.05,\, 1.5^2)$ | Mean: `log(syn^(-1))`; SD: `log-units` | `0.0763` syn$^{-1}$ ($M_C$: `2.20`, `2.30`, `2.27` AA) | `-2.57 ± 0.42` |
-| 10 | $\log \theta_{\text{core}} \to \theta_{\text{core}}$ | Class-shared NB dispersion on Core ($\text{Var} = \mu + \mu^2/\theta$) | Dimensionless inverse overdispersion | $\log \theta_{\text{core}} \sim \mathcal{N}(\log 8.0,\, 1.2^2)$ | Mean: `log(dimensionless)`; SD: `log-units` | `25.37` | `+3.23 ± 0.77` |
-| 11–13 | $\log \alpha^{\text{nag}}_{I,s} \to \alpha^{\text{nag}}_{I,s}$ | Baseline (`iVDPV`) early `N-Ag` loop burst amplitude (PV1, PV2, PV3) | Expected N-Ag AA substitutions | $\overline{\log \alpha^{\text{nag}}_I} \sim \mathcal{N}(\log 0.4,\, 1.5^2)$; $\sum_s (\log \alpha^{\text{nag}}_{I,s} - \overline{\log \alpha^{\text{nag}}_I})^2 / (2 \cdot 0.75^2)$ | Mean: `log(AA subs)`; SDs: `log-units` | PV1 `0.83`, PV2 `0.19`, PV3 `0.54` | `-0.18 ± 0.50`, `-1.66 ± 0.57`, `-0.61 ± 0.46` |
-| 14–16 | $\delta^{\text{nag}}_s$ | Serotype `cVDPV` early `N-Ag` log-multiplier ($\alpha^{\text{nag}}_{C,s} = \alpha^{\text{nag}}_{I,s} e^{\delta^{\text{nag}}_s}$) | Dimensionless log fold-change ($e^{\delta}$ = fold ratio) | $\delta^{\text{nag}}_s \stackrel{\text{i.i.d.}}{\sim} \mathcal{N}(0,\, 0.75^2)$ | SD: `log fold-change` | PV1 `-0.11` (`0.89×`), PV2 `-0.32` (`0.72×`), PV3 `+1.10` (`3.01×`) | `-0.11 ± 0.54`, `-0.32 ± 0.62`, `+1.10 ± 0.50` |
-| 17 | $\log \omega^{\text{nag}}_0 \to \omega^{\text{nag}}_0$ | Shared initial `N-Ag` AA immigration rate | N-Ag AA substitutions / synonymous codon | $\log \omega^{\text{nag}}_0 \sim \mathcal{N}(\log 0.05,\, 1.2^2)$ | Mean: `log(AA / syn)`; SD: `log-units` | `0.0585` AA/syn | `-2.84 ± 0.17` |
-| 18 | $u^{\text{nag}}_I \to M^{\text{nag}}_I$ (and $\kappa^{\text{nag}}_I$) | Shared intrahost `N-Ag` ceiling $M^{\text{nag}}_I = \bar{L}_{\text{nag}}\,\text{logit}^{-1}(-u^{\text{nag}}_I)$ | $M$: Expected N-Ag AA substitutions; $\kappa$: `(syn codon)^(-1)` | $\frac{1}{2}(\kappa^{\text{nag}}_I / 0.15)^2 + 10^{-3}(u^{\text{nag}}_I)^2$ | $\kappa$ scale: `(syn codon)^(-1)`; stabilizer: `logit^(-2)` | $M_I$: `28.6` AA (`96.5%` of `29.7`); $\kappa_I$: `0.0020` | `-3.31 ± 10.71` *(flat linear tail)* |
-| 19 | $\log \Delta\kappa^{\text{nag}} \to \Delta\kappa^{\text{nag}}$ | Shared cVDPV `N-Ag` late purifying-selection increment | `(synonymous codon)^(-1)` (implied $M^{\text{nag}}_C$ in AA subs) | $\log \Delta\kappa^{\text{nag}} \sim \mathcal{N}(\log 0.05,\, 1.5^2)$ | Mean: `log(syn^(-1))`; SD: `log-units` | `0.1285` syn$^{-1}$ ($M_C$: `0.45` AA) | `-2.05 ± 0.71` |
-| 20 | $\log \theta_{\text{nag}} \to \theta_{\text{nag}}$ | Class-shared NB dispersion on `N-Ag` | Dimensionless inverse overdispersion | $\log \theta_{\text{nag}} \sim \mathcal{N}(\log 5.0,\, 1.2^2)$ | Mean: `log(dimensionless)`; SD: `log-units` | `15.09` | `+2.71 ± 0.78` |
+#### Table S1B. Fitted Mode Estimates and Transformations (Release 5.5.0, Full Fit $N_{\text{units}} = 104$)
 
-*(Fixed constants: small-time clock buffer $\Delta_s = 0.5$ synonymous codons; compartment lengths $L_{s,\text{core}} = (270, 270, 267)$ codons and $\bar{L}_{\text{nag}} = 29.67$ codons; approximate visual age conversion `~8` synonymous VP1 codons/yr [Kew et al. 2005, Jorba et al. 2008].)*
+| # | Parameter | Unconstrained Mode ± Approx. SE | Transformation of Fitted Mode (Natural Scale) | Notes |
+|---:|---|---|---|---|
+| 1–3 | $\alpha^{\text{core}}_{\text{PV1, PV2, PV3}}$ | −0.14 ± 0.49, −0.06 ± 0.31, +0.44 ± 0.38 | 0.87, 0.94, 1.55 AA diff | Shared early Core burst |
+| 4 | $\tau_{\text{rev}}$ | −0.22 ± 0.55 | 0.80 syn codons | Gate reaches ~0.98 at $d_{\text{syn}} = 3$ |
+| 5 | $\omega^{\text{core}}_0$ | −1.71 ± 0.20 | 0.180 AA / syn | Shared initial Core slope |
+| 6–8 | $u^{\text{core}}_{I,\text{PV1, PV2, PV3}}$ | +2.04 ± 2.70, +0.71 ± 2.57, +1.32 ± 2.98 | $M^{\text{core}}_I$: 31.1 (11.5%), 89.0 (33.0%), 56.2 (21.1%) AA | Intrahost ceilings weakly identified on transformed scale |
+| 9 | $\Delta\kappa^{\text{core}}$ | −2.57 ± 0.42 | 0.0763 syn$^{-1}$; $M^{\text{core}}_C$: 2.20, 2.30, 2.27 AA | Total full-exposure circulating Core limit $\alpha^{\text{core}}_s + M^{\text{core}}_{C,s}$: 3.07, 3.25, 3.82 AA |
+| 10 | $\theta_{\text{core}}$ | +3.23 ± 0.77 | 25.37 | Shared Core NB dispersion |
+| 11–13 | $\alpha^{\text{nag}}_{I,\text{PV1, PV2, PV3}}$ | −0.18 ± 0.50, −1.66 ± 0.57, −0.61 ± 0.46 | 0.83, 0.19, 0.54 AA diff | Baseline ($I$) N-Ag burst |
+| 14–16 | $\delta^{\text{nag}}_{\text{PV1, PV2, PV3}}$ | −0.11 ± 0.54, −0.32 ± 0.62, +1.10 ± 0.50 | 0.89×, 0.72×, 3.01× limiting fold change | PV1/PV2 shrink near/below 0; PV3 accommodates early N-Ag excess |
+| 17 | $\omega^{\text{nag}}_0$ | −2.84 ± 0.17 | 0.0585 AA / syn | Shared initial N-Ag slope |
+| 18 | $u^{\text{nag}}_I$ | −3.31 ± 10.71 | $M^{\text{nag}}_I$: 28.6 AA (96.5% of 29.7); $\kappa^{\text{nag}}_I$: 0.0020 syn$^{-1}$ | Weakly identified (nearly linear intrahost N-Ag trajectory over observed $d_{\text{syn}}$) |
+| 19 | $\Delta\kappa^{\text{nag}}$ | −2.05 ± 0.71 | 0.1285 syn$^{-1}$; $M^{\text{nag}}_C$: 0.45 AA | Circulating N-Ag accumulation ceiling |
+| 20 | $\theta_{\text{nag}}$ | +2.71 ± 0.78 | 15.09 | Shared N-Ag NB dispersion |
 
-### S3.6 Untruncated Closed-Form LLR, Support Flags, and Prior Composition
-For any new sequence with $(Y_{\text{core}}, Y_{\text{nag}}, d_s, s, E_{\text{core}}, E_{\text{nag}})$, the channel log-likelihood ratios reduce to closed-form expressions free of gamma functions:
+*(Fixed model constants: $\Delta_{\text{syn}} = 0.5$ syn codons; $L_{s,\text{core}} = (270, 270, 267)$ codons; $\bar{L}_{\text{nag}} = 29.67$ codons. Visual display tables/figures convert $d_{\text{syn}}$ to approximate years using the authors' display convention of 8 synonymous VP1 codon differences per year—consistent in order of magnitude with ~0.010 synonymous substitutions per P1 site per year in wild type 1 [~9 synonymous nt/yr across ~900 nt, where multiple nt changes can share a codon; Jorba et al. 2008, Table 3]. All inference operates strictly in divergence units without year conversion.)*
+
+### S3.6 Untruncated Likelihood Ratio, Conditioning Assumptions, and Support Rules
+For a sequence with observed counts $Y = (Y_{\text{core}}, Y_{\text{nag}})$ and conditioning covariates $X = (s, d_{\text{syn}}, E_{\text{core}}, E_{\text{nag}})$, the closed-form untruncated channel log-likelihood ratios are:
 
 $$
 \text{LLR}_{\text{ch}} = Y_{\text{ch}}\, \log\!\left(\frac{\mu^{\text{ch}}_{C,s}(\theta_{\text{ch}} + \mu^{\text{ch}}_{I,s})}{\mu^{\text{ch}}_{I,s}(\theta_{\text{ch}} + \mu^{\text{ch}}_{C,s})}\right) + \theta_{\text{ch}}\, \log\!\left(\frac{\theta_{\text{ch}} + \mu^{\text{ch}}_{I,s}}{\theta_{\text{ch}} + \mu^{\text{ch}}_{C,s}}\right), \qquad \text{LLR} = \text{LLR}_{\text{core}} + \text{LLR}_{\text{nag}}.
 $$
 
-The prior-free directional risk score is `cVDPVness` $= p_{0.5} = \text{logit}^{-1}(\text{LLR}) \in (0, 1)$, with Wald 95% confidence interval $\text{logit}^{-1}(\text{LLR} \pm 1.96\,\text{SE})$. Under case-control Bayes updating (Prentice & Pyke 1979), any user-supplied operational prior $\pi_C = P(\text{cVDPV} \mid \text{context})$ maps identically to posterior probability:
+At export (`utils/R/generative_models.R::predict_two_channel_nb_model`), total and channel LLRs are clipped separately to $[-25, +25]$ (so on two extreme full-fit records, clipped `llr` differs from the sum of clipped `llr_core` and `llr_nag`). We define `cVDPVness` as the **balanced sequence score under equal prior odds**, $p_{0.5} = \text{logit}^{-1}(\text{LLR}) \in (0, 1)$, with approximate model-based interval $\text{logit}^{-1}(\text{LLR} \pm 1.96\,\text{SE})$.
+
+To combine sequence evidence with epidemiological context $Z$ in a population restricted to classes $C$ and $I$, Bayes' rule gives:
 
 $$
-P(\text{cVDPV} \mid \text{sequence, context}) = \text{logit}^{-1}\!\left(\text{LLR} + \text{logit}(\pi_C)\right),
+\operatorname{logit} P(C \mid Y, X, Z) = \log\frac{p(Y \mid C, X, Z)}{p(Y \mid I, X, Z)} + \operatorname{logit} P(C \mid X, Z).
 $$
 
-with published 2016–mid-2024 GPEI emergence vs. WHO Global iVDPV Registry baseline scenarios tabulated in `analyses/genbank-classifier/gpei_prior_scenarios.csv` (`PV2`: `98/114 = 86.0%`; `PV1`: `12/33 = 36.4%`; `PV3`: `4/34 = 11.8%`).
+Substituting the fitted log-likelihood ratio $\text{LLR}(Y \mid X)$ and a context-based scenario prior $\pi_C = P(C \mid Z)$ into $\text{logit}^{-1}(\text{LLR} + \text{logit}\,\pi_C)$ invokes two explicit assumptions: (i) the class-conditional sequence distribution $p(Y \mid k, X)$ transfers to setting $Z$, and (ii) any additional class prevalence information carried by $X$ (especially $d_{\text{syn}}$) is either ignored or already folded into the supplied prior. Case-control odds-ratio invariance (Prentice & Pyke 1979) justifies separating odds ratios from sampling ratios under fixed covariates, but does not by itself guarantee calibrated probabilities in arbitrary surveillance settings. Accordingly, the 2016–mid-2024 ratios in `analyses/genbank-classifier/gpei_prior_scenarios.csv` (PV1: `12/(12+21) = 36.4%`; PV2: `98/(98+16) = 86.0%`; PV3: `4/(4+30) = 11.8%`; constructed from counts reported by Bigouette et al. 2023, Namageyo-Funa et al. 2024, Peak et al. 2024, and Estívariz et al. 2024, whose reporting windows and detection processes differ) serve strictly as **illustrative scenarios**, not published surveillance priors.
 
-Strict isolate-level **supported-call criteria** (`classify_support_flag`):
+Isolate-level **support flags** (`classify_support_flag`, with `out_of_scope_wild` and `qc_fail_vp1_capsid_recombinant` assigned at export in `score_vp1_reference_table`):
 - `qc_fail`: frameshift, `bg_exposure < 0.90`, missing/non-finite inputs, or `qc_fail_vp1_capsid_recombinant`.
-- `early_indeterminate`: QC pass with $d_s < 5$ synonymous codons.
-- `indeterminate`: QC pass and $d_s \ge 5$, but $|\text{LLR}| < \log 2$ (`<2:1` odds) or the 95% CI $[\text{LLR}_{\text{lo}}, \text{LLR}_{\text{hi}}]$ straddles $0$.
-- `moderate_cVDPV` / `moderate_iVDPV`: supported call with $\log 2 \le |\text{LLR}| < \log 10$ (`2:1` to `10:1` odds).
-- `strong_cVDPV` / `strong_iVDPV`: supported call with $|\text{LLR}| \ge \log 10$ ($\ge 10:1$ odds).
-- All `PV3` non-QC-fail calls carry the explicit qualifier `|pv3_limited_support` reflecting the small curated `cVDPV3` reference base (`4` outbreaks, `8` `iVDPV3` lineages).
+- `early_indeterminate`: QC pass with $d_{\text{syn}} < 5$.
+- `indeterminate`: QC pass and $d_{\text{syn}} \ge 5$, but $|\text{LLR}| < \log 2$ (likelihood ratio below 2:1) or the approximate 95% interval straddles 0.
+- `moderate_cVDPV` / `moderate_iVDPV`: supported call with $\log 2 \le |\text{LLR}| < \log 10$ (2:1 to 10:1).
+- `strong_cVDPV` / `strong_iVDPV`: supported call with $|\text{LLR}| \ge \log 10$ (≥10:1).
+- Every non-QC-fail PV3 call appends `|pv3_limited_support` (4 cVDPV3 and 8 iVDPV3 lineages).
 
 ---
 
 ## Text S4. Empirical Lineage-Weighted Per-Codon Alignment Frequencies *(← Main §2.4)*
 
-To visualize which individual VP1 residues underlie the macroscopic `Core` and `N-Ag` compartment trajectories without imposing a second parametric model, we compute purely descriptive lineage-weighted nonsynonymous substitution frequencies at every VP1 codon $j \in \{1, \dots, L_s\}$ mapped to `POLIO_unified` MSA coordinates (`utils/R/common.R::summarize_vp1_codon_frequencies`, exported to `analyses/genbank-classifier/vp1_codon_frequencies.csv` and plotted in `Fig 2` / `Fig S1`). Using the identical Option-2 AA-resolution indicator $Z_{i,j} \in \{0, 1, \text{NA}\}$ and epoch-nested cluster weights $w^{\text{epoch}}_i$, we calculate within each serotype $s$ and class $k \in \{C, I\}$:
+We model compartment totals (`Core` and `N-Ag`) rather than individual codon indicators because non-antigenic amino-acid differences in PV1 and PV2 are distributed diffusely across dozens of low-frequency Core sites (64 polymorphic Core positions in PV1 and 117 in PV2 in Release 5.5.0). To inspect which individual VP1 residues contribute to compartment contrasts directly from the alignments without introducing a second statistical model, we tabulate empirical lineage-weighted nonsynonymous difference frequencies across `POLIO_unified` MSA coordinates (`utils/R/common.R::summarize_vp1_codon_frequencies`, exported to `analyses/genbank-classifier/vp1_codon_frequencies.csv` and plotted in Fig 2 / Fig S1).
+
+Using the same amino-acid indicator $Z_{i,j} \in \{0, 1, \text{NA}\}$ from Text S2.1 and epoch-nested cluster weights $w^{\text{epoch}}_i$, within each serotype $s$ and class $k \in \{C, I\}$:
 
 $$
-\bar{f}_{k,s,j} = \frac{\sum_{i \in (k,s),\, Z_{i,j} \ne \text{NA}} w^{\text{epoch}}_i \, Z_{i,j}}{\sum_{i \in (k,s),\, Z_{i,j} \ne \text{NA}} w^{\text{epoch}}_i}, \qquad \Delta f_{s,j} = \bar{f}_{C,s,j} - \bar{f}_{I,s,j},
+\bar{f}_{k,s,j} = \frac{\sum_{i \in (k,s),\, Z_{i,j} \ne \text{NA}} w^{\text{epoch}}_i \, Z_{i,j}}{\sum_{i \in (k,s),\, Z_{i,j} \ne \text{NA}} w^{\text{epoch}}_i}, \qquad \Delta f_{s,j} = \bar{f}_{C,s,j} - \bar{f}_{I,s,j}.
 $$
 
-alongside exact counts of distinct mutated `cVDPV` and `iVDPV` lineages (`n_c_lin_mut / n_c_lin_tot`, `n_i_lin_mut / n_i_lin_tot`).
-
-*Methodological note on why a separate per-site Bayesian survival model was retired:* During development, we tested an independent per-codon complementary log-log survival model with sparse Student-$t_3$ shrinkage on per-site `C`-vs-`I` log-hazard contrasts $\gamma_j$. Because purifying selection in VP1 `Core` acts **diffusely** across dozens of individually low-frequency codons (`64` polymorphic Core sites in PV1, `115` in PV2), independent zero-centered per-site priors systematically over-shrink every individual Core site toward zero — erasing the true compartment-level `PV1 Core` signal (`0` individual site hits despite a strong compartment difference). This is the exact statistical reason to pool across physiologically coherent structural compartments (`Core` vs. `N-Ag`) rather than building a site-by-site classifier, while the localized `PV3` `N-Ag3a` hotspot (`D290` `4/4` `cVDPV3`, `N287/288` `3/4` vs. `0/8`, plus `M105` `4/4`) is immediately visible directly from empirical alignment frequencies.
+We also report the raw count of distinct lineages carrying at least one observed change at codon $j$ over all lineages in that class (`n_c_lin_mut / n_c_lin_tot` and `n_i_lin_mut / n_i_lin_tot`). Note that $\bar{f}_{k,s,j}$ conditions on assessable observations whereas lineage fractions divide by all lineages in the class, and neither summary adjusts the two classes to the same distribution of $d_{\text{syn}}$; marginal prevalence differences therefore should not be interpreted as age-adjusted substitution rates. In PV3, empirical lineage counts directly highlight `N-Ag3a` residues `D290` (4/4 cVDPV3 vs. 0/8 iVDPV3), `N287` (3/4 vs. 0/8), and `N288` (3/4 vs. 1/8), alongside Core residue `M105` (observed in 4/4 cVDPV3 and 4/8 iVDPV3 lineages, with higher epoch-weighted prevalence in cVDPV3).
 
 ---
 
-## Text S5. Out-of-Lineage Validation Protocol and Scoped 4-Model Comparator Table *(← Main §2.5)*
+## Text S5. Internal Grouped Validation, Unclassified Lineage Protocol, and Model Comparisons *(← Main §2.5)*
 
-### S5.1 Leave-One-Lineage-Out CV and Chronological Holdout
-All predictive evaluations hold out entire curated `vdpv_lineage_group`s (`roberts2017`; `utils/R/validation.R::run_loco_cv`). In each of `103` folds, every active isolate from the held-out lineage (including both classes of the unified USA 2005 Amish spillover `PV1-USA-2005-1`) is removed prior to recomputing balanced training weights and fitting each candidate model from scratch.
+### S5.1 Internal Leave-One-Lineage-Out and Chronological Validation Definitions
+Because model structure evolved iteratively on overlapping data documented in `docs/modeling-plan.md`, the cross-validation and chronological splits below represent **internal grouped validation of the selected specifications** rather than a single pre-registered prospective test. Holding out entire curated lineages (`utils/R/validation.R::run_loco_cv`; Roberts et al. 2017) prevents any isolate from the held-out lineage from informing that fold's parameter estimates. In each of 103 folds, all active isolates from the held-out lineage—including both classes of the mixed-label Minnesota 2005 lineage—are removed before recomputing balanced training weights (summing to 103 in ordinary folds and 102 in the Minnesota fold) and refitting every model from scratch.
 
-In addition to primary isolate-level supported-call coverage and conditional agreement (`Main Table 2`), we report secondary out-of-lineage proper scoring rules (episode-weighted balanced log-loss, Brier score, logistic calibration slope, and Episode AUC giving each held-out lineage–class unit equal weight via `w_cluster_flat`, plus earliest-isolate AUC and unweighted isolate AUC). As a forward-in-time transportability check, we evaluate a strict chronological holdout (`cutoff_year = 2016`), training exclusively on lineages whose last observed isolate occurred in or before `2016` and testing strictly on lineages whose first observed isolate occurred after `2016` (`46` held-out lineages: `39` `cVDPV`, `7` `iVDPV`; `1,058` isolates), excluding any lineage spanning `2016`.
+Primary operational readouts (Main Table 2):
+- **Supported-call coverage:** fraction of all eligible held-out isolates receiving a `moderate_*` or `strong_*` support flag (734/1,914 = 38.3%, spanning 46 of 103 lineages). In the 0–5 synonymous-difference bin, the single supported call sits at exactly $d_{\text{syn}} = 5.0$, which satisfies the $d_{\text{syn}} \ge 5$ age rule.
+- **Conditional agreement among supported calls:** fraction of supported calls whose direction matches the curated class label (673/734 = 91.7%).
 
-### S5.2 Scoped 4-Model Comparator Architecture (`Table S2`)
-To isolate the contribution of (i) splitting `N-Ag` from `Core` and (ii) mechanistic saturating NB trajectories versus linear and smoothed discriminative classifiers, all four models share the exact same `103`-lineage folds and balanced `w_cluster_epoch` training weights summing to $N_{\text{units}} = 104$:
+Secondary summary metrics evaluated across all held-out predictions (`utils/R/validation.R::evaluate_cv_predictions`), where an **episode** denotes a lineage–class unit:
+- **Discrimination:** Episode AUC evaluates all pairwise comparisons of held-out isolate scores weighted by inverse full episode size (`w_cluster_flat`, with half credit for ties; no per-lineage mean or median is taken). Earliest-isolate AUC evaluates the single earliest active isolate per episode (normalizing partial dates `YYYY` → `YYYY-07-01` and `YYYY-MM` → `YYYY-MM-15`, breaking ties or missing dates by smallest $d_{\text{syn}}$ then accession). Isolate AUC weights all 1,914 isolates equally.
+- **Proper scoring rules and calibration:** Episode balanced log-loss, Brier score, and logistic calibration slope weight each isolate by `w_cluster_flat` rescaled to equalize total class weight within each evaluation subset, clipping predicted probabilities to $[10^{-6}, 1 - 10^{-6}]$.
 
-1. **`two_channel_core_nag` (Primary):** Joint 2-channel (`Core + N-Ag`) saturating NB model with GPEI left-truncation (`Text S3`).
-2. **`single_channel_bg_saturating` (Channel-split check):** Identical saturating NB ODE with hierarchically pooled serotype $M_{I,s}$ and GPEI left-truncation, applied to unpartitioned non-gatekeeper background counts ($Y_{\text{bg}} = Y_{\text{core}} + Y_{\text{nag}}$).
-3. **`logistic_two_channel` (Linear discriminative baseline):** Weighted `stats::glm(..., family = quasibinomial())` on the identical two-channel features: $y \sim d_n^{\text{core}} + d_n^{\text{nag}} \times \text{serotype} + \log(1 + d_s) + \text{serotype}$.
-4. **`hgam_reml_two_channel` (Regularized GAM baseline):** Hierarchical REML GAM via `mgcv` (Pedersen et al. 2019; `family = quasibinomial(), method = "REML", gamma = 1.5, select = TRUE`) with shared low-rank smooths (`k = 5`) on $d_n^{\text{core}}$, $d_n^{\text{nag}}$, and $\log(1 + d_s)$ plus zero-sum constrained factor-smooth serotype departures (`bs = "sz", k = 4`) on both `Core` and `N-Ag`, matching the hierarchical serotype pooling and $N_{\text{units}} = 104$ effective sample size of `two_channel_core_nag`.
+**Chronological split (`cutoff_year = 2016`):** Lineages are assigned using earliest and latest available collection years (`utils/R/validation.R::run_chronological_holdout`). Training retains 47 lineages (48 lineage–class units; 801 active isolates, including 81 undated isolates belonging to 11 partially dated lineages) whose latest observed year is $\le 2016$. Ten wholly undated lineages (55 isolates) are excluded. Testing evaluates all 46 lineages whose earliest observed year is $> 2016$ (39 cVDPV, 7 iVDPV; 1,058 dated isolates). No observed lineage crosses the 2016 boundary.
 
-#### Table S2. Exact `103`-Lineage LOCO-CV and Post-2016 Chronological Holdout Comparison (v2.2, Release `5.5.0`)
+### S5.2 Four-Model Comparator Specifications and Results
+All four models share the exact same 103 leave-one-lineage-out folds, chronological split, and epoch-nested balanced training weights (`w_cluster_epoch`), though their input parameterizations and regularization structures differ:
+1. **`two_channel_core_nag` (Primary):** Two-channel saturating NB model (`Core` + `N-Ag`) using integer counts and separate exposures, with GPEI left-truncation (`Text S3`).
+2. **`single_channel_bg_saturating`:** Identical saturating NB ODE with serotype-pooled $M_{I,s}$ and GPEI left-truncation, applied to unpartitioned background counts ($Y_{\text{bg}} = Y_{\text{core}} + Y_{\text{nag}}$) to test the effect of separating `N-Ag` from `Core` (priors and class structure also differ from the two-channel model).
+3. **`logistic_two_channel`:** Weighted `stats::glm(..., family = quasibinomial())` on exposure-adjusted counts $y \sim d_n^{\text{core}} + d_n^{\text{nag}} \times \text{serotype} + \log(1 + d_{\text{syn}}) + \text{serotype}$ (adjusted counts differ from raw integer counts on 282 active observations with exposure $< 1$).
+4. **`hgam_reml_two_channel`:** Regularized hierarchical REML GAM (`mgcv::gam(..., family = quasibinomial(), method = "REML", gamma = 1.5, select = TRUE)`; Pedersen et al. 2019) on the same exposure-adjusted features: shared low-rank smooths (`k = 5`) on $d_n^{\text{core}}$, $d_n^{\text{nag}}$, and $\log(1 + d_{\text{syn}})$ plus serotype intercept and zero-sum constrained factor-smooth serotype departures (`bs = "sz", k = 4`) on `Core` and `N-Ag`.
 
-| Model | All Ep. AUC | All Ep. Log-Loss | All Ep. Brier | All Cal. Slope | PV1 Ep. AUC (LL) | PV2 Ep. AUC (LL) | PV3 Ep. AUC (LL / Cal. Slope) | Earliest-Iso. AUC | Post-2016 Ep. AUC (LL / Iso. AUC) |
+#### Table S2A. Pooled Leave-One-Lineage-Out (103 Lineages; 1,914 Isolates) and Post-2016 Chronological Holdout (46 Lineages; 1,058 Isolates)
+*(Best value in each column is bolded; closer to 1.0 is best for calibration slope.)*
+
+| Model | LOCO Episode AUC | LOCO Episode Log-Loss | LOCO Episode Brier | LOCO Calibration Slope | LOCO Earliest-Isolate AUC | LOCO Isolate AUC | Post-2016 Episode AUC | Post-2016 Episode Log-Loss | Post-2016 Isolate AUC |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`two_channel_core_nag` (Primary)** | **0.806** | **0.536** | **0.184** | 1.62 | 0.829 (`0.509`) | **0.784** (`0.534`) | 0.617 (**`0.632`** / **1.06**) | **0.810** | 0.688 (`0.637` / **0.780**) |
-| `single_channel_bg_saturating` | 0.734 | 0.570 | 0.201 | 1.19 | **0.833** (`0.504`) | 0.783 (`0.529`) | 0.224 (`0.865` / `-2.68`) | 0.724 | 0.691 (`0.636` / 0.713) |
-| `logistic_two_channel` (Linear GLM) | 0.781 | 0.559 | 0.185 | 0.69 | 0.787 (`0.606`) | 0.740 (`0.561`) | 0.746 (`0.890` / `0.28`) | 0.791 | 0.714 (`0.666` / 0.664) |
-| `hgam_reml_two_channel` (REML HGAM) | 0.746 | 0.683 | 0.205 | 0.37 | 0.765 (`0.750`) | 0.667 (`0.763`) | **0.795** (`0.809` / `0.32`) | 0.755 | 0.714 (`1.385` / 0.667) |
+| `two_channel_core_nag` (Primary) | **0.806** | **0.536** | **0.184** | 1.62 | **0.810** | **0.879** | 0.688 | 0.637 | **0.780** |
+| `single_channel_bg_saturating` | 0.734 | 0.570 | 0.201 | **1.19** | 0.724 | 0.800 | 0.691 | **0.636** | 0.713 |
+| `logistic_two_channel` (GLM) | 0.781 | 0.559 | 0.185 | 0.69 | 0.791 | 0.828 | **0.714** | 0.666 | 0.664 |
+| `hgam_reml_two_channel` (REML GAM) | 0.746 | 0.683 | 0.205 | 0.37 | 0.755 | 0.814 | **0.714** | 1.385 | 0.667 |
 
-*Key comparator takeaways:* (1) Partitioning `N-Ag` out of `Core` resolves `PV3` inversion cleanly (`single_channel` `PV3` AUC `0.224` / cal slope `-2.68` → `two_channel` `0.617` / cal slope `1.06`) while improving overall Episode AUC (`0.734 → 0.806`) and log-loss (`0.570 → 0.536`). (2) Even when given the exact same two-channel features and balanced $N_{\text{units}} = 104$ weights, both linear GLM and REML HGAM degrade `PV1`/`PV2` discrimination, exhibit severe probability overconfidence (`PV3` cal slopes `0.28–0.32`, `PV3` log-loss `0.809–0.890`), and the flexible GAM suffers sharp temporal degradation on the post-2016 holdout (log-loss `1.385` vs. `0.637`).
+#### Table S2B. Per-Serotype Leave-One-Lineage-Out Performance (PV1: 10c/8i; PV2: 59c/15i; PV3: 4c/8i)
+*(Best value in each column is bolded; closer to 1.0 is best for calibration slope.)*
+
+| Model | PV1 Episode AUC | PV1 Episode Log-Loss | PV2 Episode AUC | PV2 Episode Log-Loss | PV3 Episode AUC | PV3 Episode Log-Loss | PV3 Calibration Slope |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `two_channel_core_nag` (Primary) | 0.829 | 0.509 | **0.784** | 0.534 | 0.617 | **0.632** | **1.06** |
+| `single_channel_bg_saturating` | **0.833** | **0.504** | 0.783 | **0.529** | 0.224 | 0.865 | −2.68 |
+| `logistic_two_channel` (GLM) | 0.787 | 0.606 | 0.740 | 0.561 | 0.746 | 0.890 | 0.28 |
+| `hgam_reml_two_channel` (REML GAM) | 0.765 | 0.750 | 0.667 | 0.763 | **0.795** | 0.809 | 0.32 |
+
+**Comparator interpretation:** Separating `N-Ag` from `Core` lifts PV3 Episode AUC from 0.224 (`single_channel_bg_saturating`, inverted slope −2.68) to 0.617 (`two_channel_core_nag`, slope 1.06) and improves pooled Episode AUC (0.734 → 0.806) and log-loss (0.570 → 0.536). Because PV3 includes only 4 cVDPV3 lineages and only 7 of 124 held-out PV3 isolates (2 lineages) receive supported calls, PV3 evidence remains provisional. Both discriminative comparators achieve higher PV3 ranking AUC (0.746 GLM, 0.795 GAM) and slightly higher post-2016 Episode AUC (0.714 vs. 0.688). However, for a surveillance risk score where probability calibration and temporal stability govern false-alarm risk, `two_channel_core_nag` is preferred: it attains the best pooled Episode AUC (0.806), earliest-isolate AUC (0.810), and pooled log-loss (0.536), whereas the discriminative models lose PV1/PV2 discrimination (PV2 AUC 0.667–0.740), produce severely overconfident PV3 probabilities (calibration slopes 0.28–0.32; PV3 log-loss 0.809–0.890), and the flexible GAM degrades sharply in temporal generalization (post-2016 log-loss 1.385, worse than even-odds 0.693). Conversely, `two_channel_core_nag`'s pooled calibration slope of 1.62 indicates modestly conservative (under-dispersed) log-odds overall—consistent with its deliberate abstention behavior at low divergence.
+
+### S5.3 Unclassified `VDPV` / `VDPV-n` Lineage Attribution Protocol
+Unclassified lineages (`analyses/vdpv-classification/classify_unclassified_vdpvs.R`, `utils/R/vdpv_classification.R`) are summarized at the lineage level after removing 14 technical duplicates and withholding `KX162715`:
+1. **Lineage-level QC exclusion:** If *any* active isolate in a curated unclassified lineage triggers the intra-VP1 intertypic recombinant screen (`Text S2.3`), the entire lineage is assigned `Excluded: VP1 capsid recombinant (QC)` (24 lineages / 25 active isolates). Unscreened counterfactual scores are computed solely to document what an unscreened clock model would have produced; because true epidemiological classes are unknown, no false-positive rate is estimated.
+2. **Median point-estimate tiers:** For the remaining 189 lineages (335 active isolates), attribution tiers (`Strong` ≥10:1, `Moderate` 2:1–10:1, `Uncertain / Too early` <2:1) summarize the **median balanced point score** across active isolates. Unlike Main Table 2, these descriptive lineage tiers do **not** apply the strict isolate support rule (requiring $d_{\text{syn}} \ge 5$ and an interval excluding 50%). Among the 21 lineages reaching 2:1 on the median point score, 7 have median lower and upper isolate interval endpoints spanning 50% (which do not constitute a formal lineage confidence interval). The 91.7% conditional agreement observed among supported labeled isolates therefore cannot be transferred to these 21 unclassified lineages.
+
+*(Note on external `Sabin-like` diagnostics: the current early-trajectory check in `analyses/genbank-classifier/sabin_like_early_validation.png` bins the 3,382 `Sabin-like` controls with $d_{\text{syn}} \le 5.5$ and overlays fitted circulating means; the planned right-truncated conditional continuity analysis is tracked separately in `docs/manuscript-outline-jid.md` Punch List #2.)*
 
 ---
 
 ## Text S6. Simplified Operational / Spreadsheet Field Risk Score *(← Main §2.6 — Pending Pre-Drafting Punch List #1)*
 
-*[Placeholder — to be completed under Punch List #1 before drafting: derive and benchmark a compact cross-serotype formula implementable directly in a spreadsheet (primary gatekeepers stripped + simple VP1 Core-vs-$d_s$ function + PV3 `N-Ag3a` indicator + mandatory intra-VP1 recombinant QC pass), reporting AIC/parsimony, correlation ($R^2$/Spearman), and held-out `103`-lineage LOCO-CV parity against `two_channel_core_nag` in **Table S5**.]*
+*[Placeholder — to be completed under Punch List #1 before drafting: derive a transparent cross-serotype operational risk formula implementable in a spreadsheet (primary gatekeepers stripped, simple VP1 Core-vs-$d_{\text{syn}}$ rule, PV3 `N-Ag3a` indicator, and mandatory intra-VP1 recombinant QC pass). Because ordinary AIC is not valid across a weighted penalized count likelihood and a shortcut approximating its score, parity with `two_channel_core_nag` will be evaluated separately by (i) score correlation and tier agreement against the full model and (ii) out-of-lineage 103-lineage LOCO-CV discrimination, log-loss, supported-call coverage, and conditional agreement against the reference labels.]*
 
 ---
 
-## Text S7. Mechanistic VP1 Core Deleterious-Load Proxy *(Supplement Methods + Results → Main Discussion Block 2)*
+## Text S7. Excess VP1 Core Differences, Illustrative Infectivity-Scaling Exercise, and Minnesota 2005 *(Supplement Methods + Results → Main Discussion Block 2)*
 
-### S7.1 Supplementary Methods: Derivation Anchored to Wong, Gauld, & Famulare (2023)
-To ground the epidemiological interpretation of `cVDPVness` in an explicit within-host / transmission fitness mechanism without claiming empirical transmissibility estimation from VP1 alone, we compute a mechanistic **VP1 Core deleterious-load proxy** (`utils/R/scoring_export.R::compute_core_deleterious_load_proxy`) anchored to the deleterious nonsynonymous infectivity effect estimated by Wong, Gauld, & Famulare (2023, *Virus Evolution* 9(2):vead044, Supplemental Table 5): $s_{\text{inf,del}} = -0.05$ per deleterious nonsynonymous capsid substitution.
+### S7.1 Supplementary Methods: Observed Excess Core Differences and Illustrative Scaling
+To connect the VP1 Core channel to a within-host / transmission fitness mechanism without conflating sequence residuals with measured transmission rates, we separate the **observed excess count** from an **illustrative infectivity-scaling exercise** (`utils/R/scoring_export.R::compute_core_deleterious_load_proxy`, plotted in `analyses/genbank-classifier/core_deleterious_load_proxy.png`):
 
-For each non-wild, non-recombinant sequence $i$, let $\mu^{\text{core}}_{C,s_i}(d_{s,i})$ be the full-exposure expected VP1 `Core` amino-acid count along the fitted circulating trajectory. Measuring excess nonsynonymous burden strictly on `Core` (excluding both rapid `GK` reversions and antigenic-loop `N-Ag` substitutions so immune-escape changes are never miscounted as deleterious structural load) and scaling from VP1 (`~900` nt) to the full P1 structural-protein coding region (`~2,200` nt):
+1. **Observed excess VP1 Core amino-acid differences ($\Delta d_n^{\text{core}}$):** For each eligible non-wild, non-recombinant isolate, we subtract the fitted circulating Core expectation at full exposure for the isolate's serotype and $d_{\text{syn}}$ from its observed exposure-adjusted Core amino-acid difference count and truncate negative residuals at zero:
 
 $$
-\Delta d^{\text{core}}_{n,i} = \max\!\left(d^{\text{core}}_{n,i} - \mu^{\text{core}}_{C,s_i}(d_{s,i}),\, 0\right), \qquad \widehat{\text{LoadProxy}}_i = \left(1 + s_{\text{inf,del}}\right)^{\frac{2200}{900}\,\Delta d^{\text{core}}_{n,i}} = 0.95^{2.444\,\Delta d^{\text{core}}_{n,i}} \in (0, 1].
+\Delta d^{\text{core}}_{n,i} = \max\!\left(d^{\text{core}}_{n,i} - \mu^{\text{core}}_{C,s_i}(d_{\text{syn},i}),\, 0\right).
 $$
 
-Because this quantity combines a fixed literature parameter ($s_{\text{inf,del}} = -0.05$) with VP1 Core divergence rather than fitting to observed secondary attack rates or $R_e$, it is explicitly labeled a **mechanistic sequence proxy** (`core_deleterious_load_proxy`), consistent with — rather than proof of — reduced relative transmissibility along the immunocompromised evolutionary trajectory.
+This quantity measures how far an isolate's Core amino-acid burden exceeds the circulating mean at the same synonymous divergence. It does not establish which specific differences are deleterious or how many deleterious mutations occurred outside VP1.
 
-### S7.2 Supplementary Results: Gradient Across Regimes, Extremes, and Borderline Spillovers
-Across all `1,914` active labeled isolates (`Fig S5`, `analyses/genbank-classifier/core_deleterious_load_proxy.png`), `cVDPV` isolates remain tightly concentrated near unity (mean/median $\approx 0.90\text{--}1.00$ across all three serotypes, reflecting persistent purifying selection maintaining $\Delta d^{\text{core}}_n \approx 0$), whereas prolonged `iVDPV` shedders exhibit a steep monotonic drop in `core_deleterious_load_proxy` as Core mutations accumulate (down to `<0.15` in decades-long shedders such as the UK Birmingham ~28-year excretor [`dunn2015`] and chronic European sewage lineages such as Estonia/Slovakia). Intermediate/borderline spillover isolates such as USA 2005 Amish (`PV1-USA-2005-1`, `alexander2009`; balanced `cVDPVness` `~25%`) sit at an intermediate excess Core load between fully purged major `cVDPV` outbreaks (`burns2013`) and extreme chronic shedders — consistent with, though not proving, that an intermediate transmissibility phenotype exists along the immunocompromised evolutionary trajectory.
+2. **Illustrative infectivity-scaling exercise anchored to Wong, Gauld, & Famulare (2023):** Wong et al. (2023, *Virus Evolution* 9(2):vead044, Eq. 8 and Supplemental Table 5) modeled Sabin-2 relative infectivity as decreasing multiplicatively by $s_{\text{inf,del}} = -0.05$ (`-0.04918589` in their released `config.py`) per modeled **genome-wide** deleterious nonsynonymous substitution, and projected whole-genome counts proportionally onto VP1 using length fraction `903/7,400` in printed Eq. S1 (`903/7,440` in released code). As an explicit, uncalibrated modeling exercise exploring the implied magnitude of infectivity loss if observed $\Delta d_n^{\text{core}}$ reflects proportional accumulation of deleterious substitutions across different genomic scopes, we evaluate $0.95^{\gamma_s \, \Delta d^{\text{core}}_{n,i}}$ under three stated assumptions:
+   - **VP1-only lower bound ($\gamma_s = 1.0$):** assumes zero unsequenced deleterious substitutions outside VP1 (`core_deleterious_load_proxy_vp1`).
+   - **Serotype-exact P1 capsid proportional scaling ($\gamma_s = L_{\text{P1},s} / L_{\text{VP1},s}$):** uses verified Sabin reference P1 lengths (`2,643/906 = 2.92` for PV1; `2,637/903 = 2.92` for PV2; `2,634/900 = 2.93` for PV3; `core_deleterious_load_proxy`), applicable if excess deleterious load scales across the structural capsid while non-structural `P2/P3` regions evolve or recombine separately.
+   - **Full-genome proportional scaling ($\gamma_s = 7,440 / L_{\text{VP1},s} \approx 8.24$):** exact inverse of Wong et al.'s `903/7,440` proportionality ratio (`core_deleterious_load_proxy_genome`), applicable if chronic intrahost lineages accumulate deleterious substitutions uniformly across the non-recombining genome.
+
+Because every isolate with $d_n^{\text{core}} \le \mu^{\text{core}}_{C,s}$ maps to 1 and positive excess maps monotonically below 1 by construction, the shape of the transformed curve does not constitute independent evidence of reduced transmissibility; the empirical content lies in the distribution of $\Delta d_n^{\text{core}}$ across classes and lineages.
+
+### S7.2 Supplementary Results: Distributions Across Regimes and the Minnesota 2005 Channel Disagreement
+Across the **1,914 active labeled isolates** (`core_deleterious_load_proxy.png`, Panel A; deduplicated to match Main Tables 1–2):
+- **Circulating outbreaks (`cVDPV` and `cVDPV-n`):** Median $\Delta d_n^{\text{core}} = 0.0$ across all three serotypes (90th percentiles: 1.9 AA in PV1, 1.4 AA in PV2, 1.1 AA in PV3; maxima 5.2, 4.0, and 2.3 AA). Under P1 capsid scaling, cVDPV means are 0.94 (PV1), 0.95 (PV2), and 0.96 (PV3), with medians of 1.00 across all serotypes.
+- **Immunodeficiency-associated shedders (`iVDPV`):** Median $\Delta d_n^{\text{core}}$ is 1.5 AA in PV1 (90th pct 8.0, max 11.9), 0.4 AA in PV2 (90th pct 13.3, max 17.8), and 0.8 AA in PV3 (90th pct 1.7, max 5.1). At the extreme of prolonged intrahost evolution, the UK type 2 patient followed by Dunn et al. (2015; estimated ~28 years of excretion, represented by 12 curated isolates spanning 1995–2013) reaches 17.8 excess VP1 Core amino-acid differences, corresponding in the illustrative scaling exercise (`Panel B`) to relative infectivity 0.40 under the VP1-only lower bound, 0.07 under P1 capsid scaling, and $< 0.001$ under full-genome scaling.
+- **Unclassified prolonged environmental series (kept strictly separate from confirmed PID patients):** In the active unclassified corpus (`n = 335` scored isolates), prolonged European sewage lineages such as Estonia (`PV2-EST-2008-1`, 4 active isolates) and Slovakia (`PV2-SVK-2003-1`, 107 active isolates from one lineage) reach comparable excess Core burdens (12–16 Core AA differences above the circulating mean), consistent with prolonged intrahost-like evolution though lacking confirmed PID host documentation.
+
+**Minnesota 2005 mixed-label lineage (`PV1-USA-2005-1`) — an instructive Core-vs-N-Ag disagreement:** In the 2005 Minnesota outbreak (Alexander et al. 2009), community transmission occurred in an undervaccinated Amish population, the epidemiological source was never identified, and investigators inferred circulation prior to detection in the 7-month-old index infant with SCID. Across all 17 active isolates in `PV1-USA-2005-1` (4 labeled cVDPV, 13 labeled iVDPV; $d_{\text{syn}} = 12\text{--}18$), the two channels point in **opposite directions**:
+- **Core favors cVDPV in all 17/17 isolates:** Core amino-acid counts are 1–2 (3 in the latest isolate `EF682359` at $d_{\text{syn}} = 18$), at or below the circulating PV1 expectation (`2.28–2.59`), yielding positive held-out $\text{LLR}_{\text{core}}$ (`+0.15` to `+0.67`) in every isolate and $\Delta d_n^{\text{core}} = 0$ (all scaling proxies = `1.00`) in 16 of 17 isolates (0.41 AA in `EF682359`).
+- **N-Ag favors iVDPV in all 17/17 isolates:** Elevated antigenic-loop divergence (4–5 N-Ag AA differences) produces negative held-out $\text{LLR}_{\text{nag}}$ (`−1.25` to `−1.87`), outweighing Core to give a held-out median balanced score of **25.0%** (range 18.2%–31.2%; full-fit median 33.5%).
+- **Formal support abstains on all 17/17 isolates:** Every held-out isolate in `PV1-USA-2005-1` is classified `indeterminate` because its approximate 95% interval straddles even odds. Moreover, the identical VP1 pair `EF682343` (labeled cVDPV) and `EF682352` (labeled iVDPV) necessarily receives the exact same held-out score (`31.0%`, `indeterminate`).
+
+Minnesota 2005 therefore does **not** exhibit an intermediate Core deleterious burden and does not supply evidence for an intermediate transmissibility phenotype along an iVDPV trajectory. Instead, letting the Core-vs-N-Ag disagreement stand illustrates two core limits of VP1-only sequence scoring: (i) point estimates (25%) must be interpreted together with channel decomposition and formal abstention (`indeterminate`), and (ii) a deterministic VP1 score cannot distinguish epidemiological labels or transmission direction when identical sequences occur across both host and community contexts.
+
+---
+
+## Reproducibility Note
+All tables, numbers, and diagnostic figures in this supplement correspond to repository `iVDPV-vs-cVDPV` (v2.2) pinned to `enterovirus-genbank-curated` Release 5.5.0 (`04d159b`), rebuilt cleanly via `Rscript analyses/genbank-classifier/run_classifier_pipeline.R`, `Rscript analyses/vdpv-classification/classify_unclassified_vdpvs.R`, and `Rscript analyses/paper-figures/make_paper_figures_and_tables.R`, and verified by `tests/test_classifier_pipeline.R` and `tests/test_mechanistic_model.R`.

@@ -239,7 +239,10 @@ score_vp1_reference_table <- function(vp1_meta, primary_fit, prior_tbl) {
       p_posterior_gpei_2016_2024 = if_else(is_oos, NA_real_, triage_gpei$posterior_c),
       p_posterior_gpei_lo = if_else(is_oos, NA_real_, triage_gpei$posterior_lo),
       p_posterior_gpei_hi = if_else(is_oos, NA_real_, triage_gpei$posterior_hi),
-      core_deleterious_load_proxy = if_else(is_oos, NA_real_, core_deleterious_load_proxy)
+      excess_dn_core = if_else(is_oos, NA_real_, excess_dn_core),
+      core_deleterious_load_proxy_vp1 = if_else(is_oos, NA_real_, core_deleterious_load_proxy_vp1),
+      core_deleterious_load_proxy = if_else(is_oos, NA_real_, core_deleterious_load_proxy),
+      core_deleterious_load_proxy_genome = if_else(is_oos, NA_real_, core_deleterious_load_proxy_genome)
     )
   if ("llr_core" %in% names(out)) {
     out <- out |>

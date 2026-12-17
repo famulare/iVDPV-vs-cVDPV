@@ -8,6 +8,12 @@ suppressPackageStartupMessages({
 # reference (`nchar(sabin$nt)`) or from these lookups directly; there is no
 # scalar global, so PV2/PV3 code paths can never silently inherit PV1 defaults.
 vp1_nt_length <- c(PV1 = 906L, PV2 = 903L, PV3 = 900L)
+# Canonical P1 capsid (VP4+VP2+VP3+VP1) lengths for Sabin 1/2/3 references
+# (verified against enterovirus-genbank-curated reference_region_coordinates.tsv)
+p1_nt_length <- c(PV1 = 2643L, PV2 = 2637L, PV3 = 2634L)
+# Full Sabin-2 genome length used in Wong, Gauld, & Famulare (2023) config.py
+# (printed Eq. S1 uses 903 / 7400; released code uses 903 / 7440)
+polio_genome_nt_wong <- 7440L
 sabin_ref_accession <- c(PV1 = "AY184219", PV2 = "AY184220", PV3 = "AY184221")
 # Canonical GPEI VP1 nucleotide divergence thresholds defining VDPVs:
 #   >1% for PV1 (906 nt) & PV3 (900 nt) -> >= 10 nt
